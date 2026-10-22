@@ -25,6 +25,14 @@ function pf_bridge_begin(\Illuminate\Http\Request $request): void
     $GLOBALS['__pf'] = ['destroy' => false, 'regen' => false, 'session' => $session];
     http_response_code(200);
     header_remove();
+    // The original app ran with display_errors=0, so PHP warnings/notices/deprecations (e.g. an undefined array key) never stopped a page.
+    // Laravel turns them into exceptions, so inside legacy pages they are only logged, as before.
+    set_error_handler(function ($no, $str, $file, $line) {
+        if (!(error_reporting() & $no)) { return false; }
+        error_log('[PA FUEL legacy] ' . $str . ' in ' . $file . ':' . $line);
+        return true;
+    });
+    $GLOBALS['__pf']['eh'] = true;
     ob_start();
     $GLOBALS['__pf']['ob'] = ob_get_level();
 }
@@ -33,6 +41,7 @@ function pf_bridge_abort(): void
 {
     $pf = $GLOBALS['__pf'] ?? null;
     if (!$pf) { return; }
+    if (!empty($pf['eh'])) { restore_error_handler(); $GLOBALS['__pf']['eh'] = false; }
     while (ob_get_level() >= $pf['ob']) { ob_end_clean(); }
     header_remove();
 }
@@ -40,6 +49,7 @@ function pf_bridge_abort(): void
 function pf_bridge_finish($result): \Symfony\Component\HttpFoundation\Response
 {
     $pf = $GLOBALS['__pf'];
+    if (!empty($pf['eh'])) { restore_error_handler(); $GLOBALS['__pf']['eh'] = false; }
     $body = '';
     while (ob_get_level() >= $pf['ob']) { $body = ob_get_clean() . $body; }
 
