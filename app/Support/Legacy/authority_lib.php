@@ -1,0 +1,412 @@
+<?php
+/* Migrated from authority_lib.php - original logic kept as-is (exit/session/paths adapted for Laravel). */
+/* =========================================================================
+   AUTHORITY TO WITHDRAW - shared storage + validation (text-file storage, same pattern as the rest of the app)
+     data/authority_requests.json   : all requests (kept forever - approved / declined are never deleted)
+     data/authority_uploads/        : supporting documents (random file names; blocked from the web by data/.htaccess,
+                                      served ONLY through authority_file.php after a permission check)
+   Existing modules are not touched by this file.
+   ========================================================================= */
+require_once __DIR__ . '/common_lib.php';
+
+
+const AUTH_TZ           = 'Asia/Manila';
+const AUTH_FILE         = APP_DATA . '/authority_requests.json';
+const AUTH_LOCK         = APP_DATA . '/.lock_authority';
+const AUTH_UPLOAD_DIR   = APP_DATA . '/authority_uploads';
+const AUTH_MAX_FILE     = 5242880;   /* 5 MB per file */
+const AUTH_MAX_FILES    = 5;
+const AUTH_MAX_ROWS     = 12;        /* product rows */
+const AUTH_MAX_REMARKS  = 20;        /* COT# / remarks lines */
+/* Authority products (the ONLY three). Key = existing Loading Ticket product code; the ticket codes R95 / R91 / ADO are unchanged. */
+const AUTH_PRODUCTS = [
+    
+'R95' => ['name' => 'Premium R95', 'label' => 'Premium R95', 'full' => 'PREMIUM R95'],
+'R91' => ['name' => 'Unleaded R91', 'label' => 'Unleaded R91', 'full' => 'UNLEADED R91'],
+    'ADO' => ['name' => 'Diesel',      'label' => 'BioDiesel',  'full' => 'DIESEL'],
+];
+const AUTH_MAX_COMPS = 12;           /* same maximum as Truck Management */
+const AUTH_MAX_CAP   = 100000;       /* sanity limit for a manually typed compartment capacity */
+const AUTH_ISSUED_BY_NAME  = '';     /* optional printed name under "Issued by" on the document */
+const AUTH_STATUSES     = ['Pending Review', 'Approved', 'Declined'];
+
+/* NOTE: the PHP default timezone is NOT changed (existing pages rely on it); Authority code uses explicit Asia/Manila helpers. */
+function auth_now(): string { return (new DateTime('now', new DateTimeZone(AUTH_TZ)))->format('c'); }
+function auth_today(): string { return (new DateTime('now', new DateTimeZone(AUTH_TZ)))->format('Y-m-d'); }
+
+/* ---------- storage ---------- */
+function auth_locked(callable $fn) { return $fn(); }
+function auth_load(): array { $o=[]; foreach(pafuel_db()->query("SELECT data_json FROM authority_requests ORDER BY id") as $r){$x=json_decode($r['data_json'],true);if(is_array($x))$o[]=$x;} return $o; }
+function auth_save(array $items): void { $db=pafuel_db();$db->beginTransaction();try{$db->exec('DELETE FROM authority_requests');$st=$db->prepare("INSERT INTO authority_requests(request_id,status,request_date,data_json,source_hash) VALUES(?,?,?,?,?)");foreach($items as $it){$j=json_encode($it,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$st->execute([$it['id']??null,$it['status']??null,$it['created_at']??($it['date']??null),$j,hash('sha256',$j)]);} $db->commit();}catch(Throwable $e){ if ($e instanceof \PfExit) { throw $e; }if($db->inTransaction())$db->rollBack();throw $e;}}
+function auth_find(array $items, string $id): ?array {
+    foreach ($items as $it) { if (($it['id'] ?? '') === $id) { return $it; } }
+    return null;
+}
+function auth_pending_count(): int {
+    $n = 0;
+    foreach (auth_load() as $it) { if (($it['status'] ?? '') === 'Pending Review') { $n++; } }
+    return $n;
+}
+/* Unique sequential control number per year: 2026-001, 2026-002 ... (same style as the existing "2026-062"). Call inside auth_locked(). */
+function auth_next_control(array $items, ?string $year = null): string {
+    $year = $year ?: substr(auth_today(), 0, 4); $max = 0;
+    foreach ($items as $it) {
+        if (preg_match('/^' . preg_quote($year, '/') . '-(\d+)$/', (string)($it['control_no'] ?? ''), $m)) { $max = max($max, (int)$m[1]); }
+    }
+    return $year . '-' . str_pad((string)($max + 1), 3, '0', STR_PAD_LEFT);
+}
+function auth_status_class(string $s): string { return $s === 'Approved' ? 'ok' : ($s === 'Declined' ? 'err' : 'pend'); }
+function auth_fmt_dt(?string $iso): string {
+    if (!$iso) { return ''; }
+    try { return (new DateTime($iso))->setTimezone(new DateTimeZone(AUTH_TZ))->format('M d, Y h:i A'); } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } return ''; }
+}
+function auth_fmt_liters($n): string { return number_format((float)$n, 0, '.', ','); }
+
+/* ---------- validation of the staff form (server-side; JS is only a convenience) ---------- */
+function auth_parse_int(string $v): ?int {
+    $v = str_replace([',', ' '], '', trim($v));
+    if ($v === '') { return null; }
+    if (!preg_match('/^\d{1,9}$/', $v)) { return -1; }
+    return (int)$v;
+}
+/* ---------- Loading Ticket library bridge ----------
+   loading_ticket.php is a page, so it is loaded with LT_LIB_ONLY: it then defines its functions (trucks, ticket build/save, tank planner
+   includes) and returns before booting the page. Nothing is rendered and no ticket logic is duplicated. */
+function auth_lt(): void {
+    if (function_exists('lt_trucks_load')) { return; }
+    if (!defined('LT_LIB_ONLY')) { define('LT_LIB_ONLY', true); }
+    require_once __DIR__ . '/loading_ticket_lib.php';
+}
+/* Active registered trucks for a plate (one row per driver). Returns [matches, sawInactive]. */
+function auth_trucks_for_plate(string $plate): array {
+    auth_lt();
+    $act = []; $inactive = false;
+    foreach (lt_trucks_by_plate(lt_trucks_load(), $plate) as $t) {
+        if ($t['status'] === 'ACTIVE') { $act[] = $t; } else { $inactive = true; }
+    }
+    return [$act, $inactive];
+}
+function auth_registered_plates(): array {
+    auth_lt(); $o = [];
+    foreach (lt_trucks_load() as $t) { if ($t['status'] === 'ACTIVE') { $o[lt_plate($t['plate'])] = true; } }
+    $k = array_keys($o); sort($k); return $k;
+}
+function auth_code_from_name(string $n): ?string {
+    $n = strtoupper($n);
+    if (strpos($n, 'PREMIUM') !== false || strpos($n, 'R95') !== false) { return 'R95'; }
+    if (strpos($n, 'REGULAR') !== false || strpos($n, 'R91') !== false || strpos($n, 'UNLEADED') !== false) { return 'R91'; }
+    if (strpos($n, 'DIESEL') !== false || strpos($n, 'ADO') !== false) { return 'ADO'; }
+    return null;
+}
+/* Requested litres per product code from a stored request (also understands requests saved before compartment allocation existed). */
+function auth_req_volumes(array $req): array {
+    $v = ['R95' => 0, 'R91' => 0, 'ADO' => 0];
+    foreach (($req['products'] ?? []) as $p) {
+        $c = $p['code'] ?? auth_code_from_name((string)($p['product'] ?? ''));
+        if ($c !== null && isset($v[$c])) { $v[$c] += (int)$p['volume']; }
+    }
+    return $v;
+}
+
+/* ---------- EXACT ALLOCATION (server is the authority; the browser only previews the same rule) ----------
+   $reqVol : ['R95'=>int,'R91'=>int,'ADO'=>int]   requested litres per product
+   $caps   : [compartmentNo => physical capacity]
+   $prod   : [compartmentNo => 'R95'|'R91'|'ADO'|'X'|'']
+   Rule: for each product, compartments are filled in compartment order; each takes min(capacity, litres still to allocate).
+   So allocated volume per product == requested volume, and the last compartment of a product is partially filled when needed.
+   Returns [compartments list, errors list]. compartment = number, capacity, product, product_label, allocated_volume. */
+function auth_allocate(array $reqVol, array $caps, array $prod): array {
+    $err = []; $comps = []; $remainingTotal = 0;
+    foreach (AUTH_PRODUCTS as $code => $_info) { $remainingTotal += max(0, (int)($reqVol[$code] ?? 0)); }
+    ksort($caps);
+    /* Product dropdowns control which product receives the calculated litres.
+       Keep the Authority grand total fixed, but do not force a selected product
+       with a zero original line-item quantity back to No Load. */
+    foreach ($caps as $n => $cap) {
+        $n = (int)$n; $cap = (int)$cap; $p = strtoupper(trim((string)($prod[$n] ?? 'X')));
+        if ($cap < 1) { $err[] = 'Compartment ' . $n . ' must have a capacity greater than 0.'; continue; }
+        if ($p === '' || $p === 'X') { $p = 'X'; }
+        elseif (!isset(AUTH_PRODUCTS[$p])) { $err[] = 'Compartment ' . $n . ' has an invalid product.'; $p = 'X'; }
+        $alloc = 0;
+        if ($p !== 'X' && $remainingTotal > 0) { $alloc = min($cap, $remainingTotal); $remainingTotal -= $alloc; }
+        $comps[$n] = ['number'=>$n,'capacity'=>$cap,'product'=>$p,'product_label'=>$p === 'X' ? 'NO LOAD' : AUTH_PRODUCTS[$p]['label'],'allocated_volume'=>$alloc];
+    }
+    /* If there is still approved volume, automatically assign No Load compartments
+       to the remaining amount, without overriding explicit non-X product selections. */
+    foreach ($comps as $n => &$c) {
+        if ($remainingTotal <= 0) break;
+        if ($c['product'] === 'X') {
+            $alloc = min((int)$c['capacity'], $remainingTotal);
+            if ($alloc > 0) {
+                $c['product'] = 'R95';
+                $c['product_label'] = AUTH_PRODUCTS['R95']['label'];
+                $c['allocated_volume'] = $alloc;
+                $remainingTotal -= $alloc;
+            }
+        }
+    }
+    unset($c);
+    if ($remainingTotal > 0) $err[] = 'The selected compartments are short by ' . auth_fmt_liters($remainingTotal) . ' L for the Authority total.';
+    $sumA = 0; foreach ($comps as $c) $sumA += (int)$c['allocated_volume'];
+    $sumR = 0; foreach ($reqVol as $v) $sumR += max(0, (int)$v);
+    if (!$err && $sumA !== $sumR) $err[] = 'Total allocated volume (' . auth_fmt_liters($sumA) . ' L) must equal the Authority total (' . auth_fmt_liters($sumR) . ' L).';
+    ksort($comps);
+    return [array_values($comps), $err];
+}
+
+
+function auth_cot_lines(array $req): array {
+    $out = [];
+
+    foreach (($req['compartments'] ?? []) as $c) {
+        $productCode = (string)($c['product'] ?? 'X');
+
+        if ($productCode === 'X' || (int)($c['allocated_volume'] ?? 0) <= 0) {
+            continue;
+        }
+
+        $productName = AUTH_PRODUCTS[$productCode]['full']
+            ?? (string)($c['product_label'] ?? '');
+
+        $out[] = (int)($c['number'] ?? 0)
+            . '- ' . auth_fmt_liters($c['allocated_volume'])
+            . ' L = ' . $productName;
+    }
+
+    return $out;
+}
+
+function auth_control_exists(array $items, string $control, string $exceptId = ''): bool {
+    foreach ($items as $it) {
+        if (($it['id'] ?? '') !== $exceptId && strcasecmp(trim((string)($it['control_no'] ?? '')), $control) === 0) { return true; }
+    }
+    return false;
+}
+
+/* Returns [data|null, error|null]. $items = existing requests (for the duplicate Control No. pre-check; re-checked under lock on save). */
+function auth_validate_form(array $post, array $items = []): array {
+    $d = [];
+    $ctl = trim((string)($post['control_no'] ?? ''));
+    if ($ctl === '') { return [null, 'Control No. is required.']; }
+    if (preg_match('/^\d{4}-$/', $ctl)) { return [null, 'Please type the control number after ' . $ctl . ' (e.g. ' . $ctl . '062).']; }
+    if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._\-\/]{0,29}$/', $ctl)) { return [null, 'Control No. may contain only letters, numbers and - . _ / (maximum 30 characters).']; }
+    if (auth_control_exists($items, $ctl)) { return [null, 'Control No. ' . $ctl . ' already exists. Please enter a different Control No.']; }
+    $d['control_no'] = $ctl;
+    $d['company_name']    = app_clean((string)($post['company_name'] ?? ''), 80);       /* optional, never defaulted */
+    $d['company_address'] = app_clean((string)($post['company_address'] ?? ''), 100);   /* optional, never defaulted */
+    $pick = trim((string)($post['pickup_date'] ?? ''));
+    $dt = DateTime::createFromFormat('!Y-m-d', $pick);
+    if (!$dt || $dt->format('Y-m-d') !== $pick) { return [null, 'Date of Pick-up is required (valid date).']; }
+    $d['pickup_date'] = $pick;
+    $d['attention'] = app_clean((string)($post['attention'] ?? ''), 80);
+    if ($d['attention'] === '') { return [null, 'Attention is required.']; }
+    $d['address']  = app_clean((string)($post['address'] ?? ''), 100);
+    $d['to']       = app_clean((string)($post['to'] ?? ''), 60);
+    $d['thru']     = app_clean((string)($post['thru'] ?? ''), 60);
+    $d['authorized_person'] = app_clean((string)($post['authorized_person'] ?? ''), 60);
+    if ($d['authorized_person'] === '') { return [null, 'Authorized person is required.']; }
+
+    /* products: only Premium R95 / Regular R91 / Diesel; the total is recalculated here */
+    $reqVol = ['R95' => 0, 'R91' => 0, 'ADO' => 0]; $rows = []; $total = 0;
+    $so = (array)($post['so_no'] ?? []); $vl = (array)($post['volume'] ?? []);
+    foreach (AUTH_PRODUCTS as $code => $info) {
+        $vraw = is_array($vl[$code] ?? null) ? '' : (string)($vl[$code] ?? '');
+        $v = auth_parse_int($vraw);
+        if ($v === null) { continue; }
+        if ($v < 1) { return [null, 'Volume for ' . $info['name'] . ' must be a whole number greater than 0 (or leave it blank).']; }
+        $sono = app_clean(is_array($so[$code] ?? null) ? '' : (string)($so[$code] ?? ''), 30);
+        if (preg_match('/^SO\d{4}-\d{2}-$/i', $sono)) { $sono = ''; }   /* prefix only, no number typed */
+        $reqVol[$code] = $v; $total += $v;
+        $rows[] = ['so_no' => $sono, 'product' => $info['full'], 'code' => $code, 'volume' => $v];
+    }
+    if (!$rows) { return [null, 'Enter the requested volume for at least one product.']; }
+    $d['products'] = $rows; $d['total_volume'] = $total;
+
+    /* hauling / truck */
+    $plate = strtoupper(app_clean((string)($post['plate_no'] ?? ''), 20));      /* OPTIONAL - never blocks submission */
+    $cprod = (array)($post['comp_product'] ?? []);
+    $d['driver'] = ''; $caps = []; $mode = 'none';
+    if ($plate !== '') {
+        [$matches, $inactive] = auth_trucks_for_plate($plate);
+        if (!$matches) {
+            return [null, $inactive ? 'Truck ' . $plate . ' is INACTIVE and cannot be loaded. You may continue without a Plate Number, or enter a valid registered truck.'
+                                   : 'Truck/Plate Number not found. You may continue without a Plate Number, or enter a valid registered truck.'];
+        }
+        $drv = app_clean((string)($post['driver'] ?? ''), 80); $truck = null;
+        if ($drv === '' && count($matches) === 1) { $truck = $matches[0]; }
+        elseif ($drv === '') { return [null, 'Plate ' . $plate . ' has more than one driver on record. Please select the driver.']; }
+        else { foreach ($matches as $m) { if (strcasecmp($m['driver'], $drv) === 0) { $truck = $m; break; } } }
+        if (!$truck) { return [null, 'The selected driver is not registered for plate ' . $plate . '.']; }
+        $plate = lt_plate($truck['plate']);
+        $caps = lt_active($truck);                    /* capacities come ONLY from Truck Management */
+        if (!$caps) { return [null, 'This truck has no active compartments in Truck Management.']; }
+        $d['hauling_company'] = $truck['hauler']; $d['driver'] = $truck['driver'];
+        $typedSeals = preg_replace('/\D/', '', app_clean((string)($post['total_seals'] ?? ''), 20));
+        $d['total_seals'] = ($typedSeals !== '') ? $typedSeals : (string)$truck['seals']; $mode = 'registered';
+    } else {
+        $d['hauling_company'] = app_clean((string)($post['hauling_company'] ?? ''), 80);
+        $d['driver']          = app_clean((string)($post['driver'] ?? ''), 80);
+        $d['total_seals']     = app_clean((string)($post['total_seals'] ?? ''), 20);
+        $cc = (array)($post['comp_cap'] ?? []);
+        for ($n = 1; $n <= AUTH_MAX_COMPS; $n++) {
+            $raw = is_array($cc[$n] ?? null) ? '' : (string)($cc[$n] ?? '');
+            $c = auth_parse_int($raw);
+            $pr = strtoupper(trim((string)($cprod[$n] ?? '')));
+            if ($c === null) {
+                if ($pr !== '' && $pr !== 'X') { return [null, 'Compartment ' . $n . ' has a product but no capacity.']; }
+                continue;
+            }
+            if ($c < 1 || $c > AUTH_MAX_CAP) { return [null, 'Compartment ' . $n . ' capacity must be a whole number between 1 and ' . auth_fmt_liters(AUTH_MAX_CAP) . '.']; }
+            $caps[$n] = $c;
+        }
+        if ($caps) { $mode = 'manual'; }
+    }
+    $d['plate_no'] = $plate; $d['truck_mode'] = $mode;
+    $d['destination'] = app_clean((string)($post['destination'] ?? ''), 80);
+
+    if ($caps) {
+        [$comps, $errs] = auth_allocate($reqVol, $caps, $cprod);
+        if ($errs) { return [null, implode(' ', $errs)]; }
+        $d['compartments'] = $comps; $d['allocation_pending'] = false;
+        $capSum = 0; foreach ($comps as $c) { $capSum += $c['capacity']; }
+        $d['capacity'] = (string)$capSum;
+    } else {
+        /* No plate and no manual compartments: allowed. The Admin assigns compartments when the truck is known. */
+        $d['compartments'] = []; $d['allocation_pending'] = true;
+        $d['capacity'] = '';
+    }
+    $d['remarks'] = [];                              /* COT lines derived from compartments (kept for the older document layout) */
+    foreach ($d['compartments'] as $c) { if ($c['product'] !== 'X') { $d['remarks'][] = ['liters' => $c['allocated_volume'], 'text' => $c['product_label']]; } }
+    return [$d, null];
+}
+
+/* ---------- secure uploads ---------- */
+const AUTH_ALLOWED = [
+    'pdf'  => ['mimes' => ['application/pdf'], 'magic' => "%PDF"],
+    'doc'  => ['mimes' => ['application/msword', 'application/x-ole-storage', 'application/octet-stream', 'application/vnd.ms-office'], 'magic' => "\xD0\xCF\x11\xE0"],
+    'docx' => ['mimes' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip', 'application/octet-stream', 'application/x-zip-compressed'], 'magic' => "PK"],
+    'jpg'  => ['mimes' => ['image/jpeg'], 'magic' => "\xFF\xD8\xFF"],
+    'jpeg' => ['mimes' => ['image/jpeg'], 'magic' => "\xFF\xD8\xFF"],
+    'png'  => ['mimes' => ['image/png'], 'magic' => "\x89PNG"],
+];
+function auth_safe_name(string $n): string {
+    $n = basename(str_replace('\\', '/', $n));
+    $n = preg_replace('/[^A-Za-z0-9._\- ]+/', '_', $n);
+    $n = preg_replace('/\.{2,}/', '.', (string)$n);
+    $n = trim((string)$n, " .");
+    return $n === '' ? 'document' : (function_exists('mb_substr') ? mb_substr($n, 0, 80) : substr($n, 0, 80));
+}
+/* Validates + stores every uploaded file. Returns [list of stored refs, error|null]. Files are only moved after ALL pass. */
+function auth_collect_uploads(string $field = 'docs'): array {
+    if (empty($_FILES[$field]) || !is_array($_FILES[$field]['name'])) { return [[], null]; }
+    $f = $_FILES[$field]; $ok = [];
+    $count = count($f['name']);
+    for ($i = 0; $i < $count; $i++) {
+        $err = (int)($f['error'][$i] ?? UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_NO_FILE) { continue; }
+        if ($err !== UPLOAD_ERR_OK) { return [[], 'A document could not be uploaded (error ' . $err . '). Maximum size is 5 MB per file.']; }
+        if (count($ok) >= AUTH_MAX_FILES) { return [[], 'You can upload at most ' . AUTH_MAX_FILES . ' documents.']; }
+        $orig = (string)$f['name'][$i]; $tmp = (string)$f['tmp_name'][$i]; $size = (int)$f['size'][$i];
+        if (!is_uploaded_file($tmp)) { return [[], 'Invalid upload.']; }
+        if ($size < 1 || $size > AUTH_MAX_FILE) { return [[], '"' . auth_safe_name($orig) . '" must be between 1 byte and 5 MB.']; }
+        $safe = auth_safe_name($orig);
+        /* reject double extensions that hide executables, e.g. shell.php.png */
+        if (preg_match('/\.(php\d?|phtml|phar|exe|dll|bat|cmd|com|sh|js|jsx|html?|htaccess|vbs|ps1|jar|msi|scr|asp|aspx|cgi|pl|py)(\.|$)/i', $safe)) {
+            return [[], '"' . $safe . '": this file type is not allowed.'];
+        }
+        $ext = strtolower(pathinfo($safe, PATHINFO_EXTENSION));
+        if (!isset(AUTH_ALLOWED[$ext])) { return [[], '"' . $safe . '": only PDF, DOC, DOCX, JPG, JPEG and PNG files are allowed.']; }
+        $fh = fopen($tmp, 'rb'); $head = $fh ? (string)fread($fh, 8) : ''; if ($fh) { fclose($fh); }
+        $magic = AUTH_ALLOWED[$ext]['magic'];
+        if (substr($head, 0, strlen($magic)) !== $magic) { return [[], '"' . $safe . '": the file content does not match its type.']; }
+        if (function_exists('finfo_open')) {
+            $fi = finfo_open(FILEINFO_MIME_TYPE); $mime = $fi ? (string)finfo_file($fi, $tmp) : ''; if ($fi) { finfo_close($fi); }
+            if ($mime !== '' && !in_array($mime, AUTH_ALLOWED[$ext]['mimes'], true)) { return [[], '"' . $safe . '": unexpected file type (' . $mime . ').']; }
+        }
+        $ok[] = ['tmp' => $tmp, 'orig' => $safe, 'ext' => $ext, 'size' => $size];
+    }
+    $stored = [];
+    if ($ok) {
+        if (!is_dir(AUTH_UPLOAD_DIR)) { @mkdir(AUTH_UPLOAD_DIR, 0775, true); }
+        @file_put_contents(AUTH_UPLOAD_DIR . '/.htaccess', "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n");
+        @file_put_contents(AUTH_UPLOAD_DIR . '/index.html', '');
+        foreach ($ok as $u) {
+            $stor = bin2hex(random_bytes(16)) . '.' . $u['ext'];
+            if (!move_uploaded_file($u['tmp'], AUTH_UPLOAD_DIR . '/' . $stor)) {
+                foreach ($stored as $s) { @unlink(AUTH_UPLOAD_DIR . '/' . $s['stored']); }
+                return [[], 'Could not save the uploaded document.'];
+            }
+            @chmod(AUTH_UPLOAD_DIR . '/' . $stor, 0640);
+            $stored[] = ['stored' => $stor, 'name' => $u['orig'], 'size' => $u['size'], 'ext' => $u['ext']];
+        }
+    }
+    return [$stored, null];
+}
+
+/* Can this session user see this request? (admin: all; staff: only their own) */
+function auth_can_view(array $req): bool {
+    if (app_is_admin()) { return true; }
+    return app_is_staff() && strtolower((string)($req['staff_user'] ?? '')) === strtolower((string)($_SESSION['user_id'] ?? ''));
+}
+function auth_styles(): string {
+    return '<style>.pill{display:inline-block;padding:2px 10px;border-radius:12px;font-size:12px;font-weight:bold}.pill.pend{background:#fff3cd;color:#8a6d00}.pill.ok{background:#dff3e3;color:#1b6b30}.pill.err{background:#fde5e5;color:#a33}'
+        . '.warn{background:#fff3cd;border:1px solid #e0b84c;color:#6b5200;padding:10px 12px;border-radius:4px;margin-bottom:12px}.grid textarea{width:100%;padding:7px}'
+        . '.kv{display:grid;grid-template-columns:170px 1fr;gap:6px 12px}.kv b{color:#143d24}.rowline{display:grid;gap:8px;margin-bottom:6px;align-items:center}'
+        . '.rowline.p{grid-template-columns:1.6fr 1fr 1fr}.rowline.r{grid-template-columns:1fr 2fr 36px}.rowline input,.rowline select{width:100%;padding:7px}.sm{padding:4px 10px;font-size:12px}'
+        . '.at{width:100%;border-collapse:collapse;margin:8px 0}.at th,.at td{border:1px solid #ccc;padding:6px 8px;text-align:left}.at th{background:#eef2ec}.at td.r,.at th.r{text-align:right}.at select,.at input{padding:5px;width:100%}.bad{color:#a33;font-weight:bold}.good{color:#1b6b30;font-weight:bold}.cot{font-family:Consolas,monospace}'
+        . '@media(max-width:700px){.kv{grid-template-columns:1fr}.rowline.p{grid-template-columns:1fr 1fr}.rowline.r{grid-template-columns:1fr 1fr}}</style>';
+}
+
+/* =========================================================================
+   AUTHORITY -> LOADING TICKET (pre-fill only)
+   Approving an Authority NEVER creates a ticket. The Admin is sent to the EXISTING Loading Ticket CREATE page
+   (loading_ticket.php?tab=create&authority=<id>), which is pre-filled from the Authority. The ticket is created only when the Admin
+   presses the normal create button there, through the existing 'generate' action (existing Tank Planner, stock checks and inventory
+   deduction). These helpers only (a) build the link, (b) decide how the Authority fits a truck, (c) record the ticket against the Authority.
+   ========================================================================= */
+
+/* URL of the existing Loading Ticket CREATE page for an Authority (plate/driver included when the Authority has them). */
+function auth_create_url(array $req, string $plate = '', string $driver = ''): string {
+    $q = ['tab' => 'create', 'authority' => (string)$req['id']];
+    $pl = $plate !== '' ? $plate : trim((string)($req['plate_no'] ?? ''));
+    if ($pl !== '') {
+        $q['plate'] = $pl;
+        $dr = $driver !== '' ? $driver : trim((string)($req['driver'] ?? ''));
+        if ($dr !== '') { $q['driver'] = $dr; }
+    }
+    return 'loading_ticket.php?' . http_build_query($q);
+}
+
+/* Ticket number already created from this Authority (0 = none). Stored link first, then a scan of the real tickets. */
+function auth_existing_ticket(array $req): int {
+    auth_lt();
+    $had = (int)($req['loading_ticket_no'] ?? 0);
+    if ($had > 0 && lt_ticket_get($had)) { return $had; }   /* a deleted ticket no longer blocks a new one */
+    foreach (lt_tickets_load() as $x) { if (($x['authority_id'] ?? '') === (string)($req['id'] ?? '')) { return (int)$x['no']; } }
+    return 0;
+}
+
+/* Does the Authority's saved compartment allocation fit this truck? (every loaded compartment exists and is big enough).
+   Returns [bool fits, array<int,array{p:string,v:int}> alloc by compartment number]. */
+function auth_alloc_for_truck(array $req, array $tCaps): array {
+    $alloc = [];
+    foreach (($req['compartments'] ?? []) as $c) {
+        if (($c['product'] ?? 'X') === 'X') { continue; }
+        $n = (int)$c['number']; $av = (int)$c['allocated_volume'];
+        if (!isset($tCaps[$n]) || $av < 1 || $av > (int)$tCaps[$n]) { return [false, []]; }
+        $alloc[$n] = ['p' => (string)$c['product'], 'v' => $av];
+    }
+    return [(bool)$alloc, $alloc];
+}
+
+/* Record the created ticket against the Authority (called by loading_ticket.php inside the same locks). */
+function auth_link_ticket(string $id, int $no, array $truck): void {
+    $items = auth_load();
+    foreach ($items as $k => $it) {
+        if (($it['id'] ?? '') !== $id) { continue; }
+        $items[$k]['loading_ticket_no'] = $no; $items[$k]['loading_ticket_created_at'] = auth_now();
+        $items[$k]['ticket_source'] = 'authority'; $items[$k]['ticket_error'] = ''; $items[$k]['ticket_error_at'] = '';
+        if (trim((string)($it['plate_no'] ?? '')) === '') { $items[$k]['ticket_plate'] = (string)$truck['plate']; $items[$k]['ticket_driver'] = (string)$truck['driver']; }
+        auth_save($items); return;
+    }
+}

@@ -1,0 +1,1287 @@
+@extends('layouts.app')
+@section('content')
+
+    <style>
+    /* PA FUEL 118 frosted-glass watermark background (decorative only; no workflow changes). */
+    body{position:relative;background-color:#f1f6f2;background-image:radial-gradient(ellipse at 12% 8%,rgba(34,100,61,.10),transparent 45%),radial-gradient(ellipse at 88% 92%,rgba(198,157,65,.09),transparent 42%)}
+    body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background-image:url("assets/logo1.webp");background-repeat:no-repeat;background-position:center center;background-size:min(58vw,620px) auto;opacity:.085;filter:saturate(.85);}
+    .lt-wrap{position:relative;z-index:1;max-width:1100px;font-family:Bahnschrift,'Bahnschrift Light','Segoe UI',Arial,sans-serif}.lt-wrap input,.lt-wrap select,.lt-wrap button{font-family:inherit}.lt-tabs a{display:inline-block;padding:8px 16px;margin-right:4px;border:1px solid #bbb;text-decoration:none;color:inherit;border-radius:4px 4px 0 0}
+    .lt-tabs a.on{background:#1f4d2e;color:#fff;border-color:#1f4d2e}   /* unchanged: still the active colour of the Trucks tab */
+    /* Per-tab active colours (only the ACTIVE tab is coloured; each tab has its own class) */
+    .lt-tabs a.lt-tab-create.on{background:var(--lt-tab);border-color:var(--lt-tab)}     /* Create Ticket = colour of the ACTIVE PHASE (set inline from tks_active_phase()) */
+    .lt-tabs a.lt-tab-history.on{background:#0f766e;border-color:#0f766e}                /* Ticket History = teal, independent of the phase */
+    .lt-box{border:1px solid #ccc;padding:14px;margin:0 0 14px;border-radius:0 4px 4px 4px;background:#fff}
+    .lt-msg{padding:10px 12px;margin:10px 0;border-radius:4px}.lt-msg.ok{background:#e3f4e6;border:1px solid #9c9}.lt-msg.err{background:#fde5e5;border:1px solid #d99}
+    /* PREMIUM TRUCK SEARCH FEEDBACK + HIGH-VISIBILITY TRUCK / HISTORY UI */
+    .lt-wrap .lt-msg.err{
+        position:relative;display:flex;align-items:flex-start;gap:14px;
+        padding:18px 20px;margin:18px 0;border:1px solid #fecaca;border-left:5px solid #dc2626;
+        border-radius:16px;background:linear-gradient(135deg,#fff7f7 0%,#fff 72%);
+        color:#7f1d1d;box-shadow:0 12px 28px rgba(127,29,29,.09);
+        animation:lt-alert-in .32s cubic-bezier(.2,.8,.2,1) both;
+    }
+    .lt-no-truck-alert .lt-alert-icon{
+        display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;
+        border-radius:14px;background:#fee2e2;color:#b91c1c;
+        box-shadow:inset 0 0 0 1px rgba(185,28,28,.08);
+    }
+    .lt-no-truck-alert .lt-alert-title{display:block;margin:0 0 5px;font-size:15px;font-weight:850;letter-spacing:.02em;color:#991b1b}
+    .lt-no-truck-alert .lt-alert-copy{margin:0;color:#7f1d1d;line-height:1.55;overflow-wrap:anywhere}
+    .lt-no-truck-alert .lt-plate-chip{display:inline-flex;align-items:center;margin:2px 2px;padding:4px 10px;border:1px solid #fca5a5;border-radius:8px;background:#fff;color:#991b1b;font-weight:850;letter-spacing:.07em}
+    .lt-wrap .lt-t{border-collapse:separate!important;border-spacing:0;width:100%;font-size:13px;background:#fff;border:1px solid #e2e8f0;border-radius:13px;overflow:hidden}
+    .lt-wrap .lt-t th{background:linear-gradient(135deg,#172b24,#24543a);color:#fff;font-size:11px;font-weight:800;letter-spacing:.055em;text-transform:uppercase;white-space:nowrap;border:0;border-bottom:1px solid #dbe5df;padding:13px 12px}
+    .lt-wrap .lt-t td{padding:12px;border:0;border-bottom:1px solid #edf1ee;color:#24332b;vertical-align:middle}
+    .lt-wrap .lt-t tr:last-child td{border-bottom:0}
+    .lt-wrap .lt-t tbody tr:nth-child(even),.lt-wrap .lt-t tr:nth-child(even){background:#f8fbf9}
+    .lt-wrap .lt-t tr:hover td{background:#effaf3}
+    .lt-wrap .lt-t td:first-child{font-weight:800;color:#334155;white-space:nowrap}
+    .lt-wrap .lt-t td.lt-total-volume{font-weight:850;color:#14532d;font-variant-numeric:tabular-nums}
+    .lt-wrap .lt-t td.lt-empty{padding:28px 14px;background:#f8fafc;color:#64748b;text-align:center;letter-spacing:.04em}
+    .lt-wrap .lt-actions{min-width:150px;white-space:normal}
+    .lt-wrap .lt-actions .lt-btn{margin:2px 3px 2px 0;padding:7px 11px;min-height:32px;font-size:11px;font-weight:800;letter-spacing:.025em}
+    .lt-wrap .lt-t td:nth-child(2){font-weight:750}
+    .lt-wrap .lt-t .lt-status-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;font-size:10px;font-weight:850;letter-spacing:.05em;white-space:nowrap}
+    .lt-wrap .lt-truck-heading{display:flex;align-items:center;gap:12px;margin:8px 0 16px}
+    .lt-wrap .lt-truck-avatar{display:grid;place-items:center;flex:0 0 48px;height:48px;border-radius:15px;background:linear-gradient(145deg,#dcfce7,#bbf7d0);color:#166534;box-shadow:0 6px 16px rgba(22,101,52,.12)}
+    .lt-wrap .lt-truck-heading h3{margin:0;font-size:clamp(20px,3vw,28px);font-weight:900;letter-spacing:.025em;color:#14271c}
+    .lt-wrap .lt-truck-subtitle{margin:3px 0 0;color:#64748b;font-size:12px}
+    .lt-wrap .lt-truck-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:12px 0 18px}
+    .lt-wrap .lt-truck-fact{min-width:0;padding:14px 15px;border:1px solid #e2e8f0;border-radius:14px;background:linear-gradient(145deg,#fff,#f8fafc);box-shadow:0 5px 15px rgba(15,23,42,.035)}
+    .lt-wrap .lt-truck-fact span{display:block;margin-bottom:6px;color:#64748b;font-size:10px;font-weight:850;letter-spacing:.09em;text-transform:uppercase}
+    .lt-wrap .lt-truck-fact b{display:block;color:#172b24;font-size:14px;overflow-wrap:anywhere}
+    .lt-wrap .lt-history-title{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:22px 0 10px}
+    .lt-wrap .lt-history-title h4{margin:0;color:#172b24;font-size:17px;font-weight:850}
+    .lt-wrap #ovWrap{border:1px solid #e2e8f0;border-radius:13px;background:#fff;box-shadow:0 8px 22px rgba(15,23,42,.045)}
+    .lt-wrap #ovTable{min-width:920px}
+    .lt-wrap #ltResults{border:1px solid #e2e8f0;border-radius:13px;background:#fff;box-shadow:0 8px 22px rgba(15,23,42,.045)}
+    .lt-wrap #ltResults .lt-t{min-width:900px}
+    @keyframes lt-alert-in{from{opacity:0;transform:translateY(8px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
+    @media(max-width:640px){
+      .lt-wrap .lt-msg.err{padding:14px;gap:10px;border-radius:13px}
+      .lt-no-truck-alert .lt-alert-icon{flex-basis:38px;width:38px;height:38px}
+      .lt-wrap .lt-truck-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+      .lt-wrap .lt-truck-fact{padding:11px}
+    }
+    @media(prefers-reduced-motion:reduce){.lt-wrap .lt-msg.err{animation:none!important}}
+
+    .lt-wrap table.lt-t{width:100%;border-collapse:collapse}.lt-t th,.lt-t td{border:1px solid #ccc;padding:6px 8px;text-align:left}
+    .lt-t td.lt-total-volume,.lt-t th.lt-total-volume{white-space:nowrap;min-width:88px}
+    .lt-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+    .lt-grid label{display:block;font-size:12px;font-weight:bold;margin-bottom:3px}.lt-grid input,.lt-grid select{display:block;width:100%;max-width:100%;min-width:0;padding:8px;box-sizing:border-box}.lt-grid>div{min-width:0}.lt-driver-row{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;max-width:100%}
+    .lt-btn{--ltb:#1f4d2e;position:relative;display:inline-block;padding:8px 16px;min-height:36px;border:0;border-radius:6px;background:var(--ltb);color:#fff;cursor:pointer;text-decoration:none;font-size:14px;line-height:1.2;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform .18s ease-out,box-shadow .18s ease-out,filter .18s ease-out;-webkit-tap-highlight-color:transparent;user-select:none}
+    /* states: normal -> hover -> pressed -> focus -> loading -> disabled (same for every button) */
+    @media (hover:hover){.lt-btn:hover{transform:translateY(-2px);box-shadow:0 7px 14px -5px rgba(0,0,0,.4);filter:brightness(1.1)}}
+    .lt-btn:active,.lt-btn.is-pressed{transform:scale(.96);box-shadow:0 1px 2px rgba(0,0,0,.25);filter:brightness(.94);transition-duration:.08s}
+    .lt-btn:focus-visible{outline:3px solid rgba(37,99,235,.6);outline-offset:2px}
+    .lt-btn:disabled,.lt-btn.is-disabled{opacity:.55;cursor:not-allowed;transform:none;box-shadow:none;filter:none}
+    .lt-btn.is-loading{cursor:progress;opacity:.92;transform:none;pointer-events:none}
+    .lt-btn.is-loading::before{content:"";display:inline-block;width:11px;height:11px;margin-right:8px;vertical-align:-1px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:lt-spin .7s linear infinite}
+    .lt-btn[hidden]{display:none}
+    .lt-btn.lt-pop{animation:lt-pop .2s ease-out}
+    @keyframes lt-spin{to{transform:rotate(360deg)}}
+    @keyframes lt-pop{0%{opacity:0;transform:scale(.9)}100%{opacity:1;transform:none}}
+    @keyframes lt-rise{0%{opacity:0;transform:translateY(8px)}100%{opacity:1;transform:none}}
+    /* plate number search bar */
+    .lt-wrap .lt-search-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0;max-width:100%}
+    .lt-wrap .lt-search{position:relative;display:flex;align-items:center;width:300px;max-width:100%;transition:width .25s ease-out}
+    .lt-wrap .lt-search:focus-within{width:380px}
+    .lt-wrap .lt-search input{width:100%;min-height:40px;padding:9px 14px 9px 42px;border:1.5px solid #c4cfc8;border-radius:999px;background:#fff;font-size:14px;letter-spacing:.3px;text-transform:uppercase;box-shadow:0 1px 3px rgba(16,24,20,.1);outline:none;transition:border-color .2s ease-out,box-shadow .2s ease-out}
+    .lt-wrap .lt-search input::placeholder{text-transform:none;letter-spacing:0;color:#77847c}
+    .lt-wrap .lt-search:focus-within input{border-color:#1f4d2e;box-shadow:0 0 0 3px rgba(31,77,46,.16),0 6px 16px -6px rgba(16,24,20,.3)}
+    .lt-search-ic{position:absolute;left:14px;top:50%;width:18px;height:18px;margin-top:-9px;color:#77847c;pointer-events:none;transition:transform .25s ease-out,color .2s ease-out}
+    .lt-search:focus-within .lt-search-ic{color:#1f4d2e;transform:scale(1.12) translateX(1px)}
+    /* results + "no truck" animation (only opacity/transform: the page never jumps) */
+    .lt-results{transition:opacity .12s ease-out}.lt-results.lt-out{opacity:.35}
+    .lt-results.lt-rise{animation:lt-rise .28s ease-out both}
+    .lt-t td.lt-empty{text-align:center;padding:22px 8px;font-weight:bold;letter-spacing:1px;color:#6b7280}
+    .lt-empty span{display:inline-block;animation:lt-rise .3s ease-out both}
+    @media (max-width:640px){
+        .lt-wrap .lt-search,.lt-wrap .lt-search:focus-within{width:100%}
+        .lt-wrap .lt-search input{font-size:16px}
+        .lt-btn{min-height:40px}
+    }
+    @media (prefers-reduced-motion:reduce){.lt-btn,.lt-wrap .lt-search,.lt-search-ic,.lt-results{transition:none!important}.lt-btn.lt-pop,.lt-results.lt-rise,.lt-empty span{animation:none!important}}
+    .lt-btn.g{--ltb:#666}.lt-btn.r{--ltb:#a33}.lt-tot{font-size:16px;font-weight:bold;line-height:1.7}
+    .lt-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.lt-row input{padding:7px}
+
+    /* ==========================================================
+       PREMIUM GLASSMORPHISM — CREATE TICKET INPUTS + PLATE SEARCH
+       Visual-only enhancement: keeps the existing form behavior.
+       ========================================================== */
+    .lt-wrap #lt-form .lt-grid>div{
+        position:relative;
+        padding:12px;
+        border:1px solid rgba(148,163,184,.24);
+        border-radius:16px;
+        background:linear-gradient(145deg,rgba(255,255,255,.92),rgba(239,246,255,.72));
+        box-shadow:0 8px 22px rgba(15,23,42,.055),inset 0 1px 0 rgba(255,255,255,.9);
+        backdrop-filter:blur(12px);
+        -webkit-backdrop-filter:blur(12px);
+        transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease;
+        animation:lt-glass-enter .42s both;
+    }
+    .lt-wrap #lt-form .lt-grid>div:nth-child(2n){animation-delay:.035s}
+    .lt-wrap #lt-form .lt-grid>div:nth-child(3n){animation-delay:.07s}
+    .lt-wrap #lt-form .lt-grid>div:focus-within{
+        border-color:rgba(14,165,233,.72);
+        box-shadow:0 0 0 3px rgba(14,165,233,.12),0 12px 28px rgba(15,23,42,.10);
+        transform:translateY(-2px);
+    }
+    .lt-wrap #lt-form .lt-grid label{
+        color:#334155;
+        font-size:11px;
+        font-weight:800;
+        letter-spacing:.075em;
+        text-transform:uppercase;
+        margin:0 0 7px;
+    }
+    .lt-wrap #lt-form .lt-grid input,
+    .lt-wrap #lt-form .lt-grid select{
+        min-height:43px;
+        padding:10px 12px;
+        border:1px solid rgba(148,163,184,.48);
+        border-radius:11px;
+        color:#0f172a;
+        background:rgba(255,255,255,.78);
+        box-shadow:inset 0 1px 2px rgba(15,23,42,.035);
+        outline:none;
+        font-size:14px;
+        transition:border-color .2s ease,background .2s ease,box-shadow .2s ease,transform .2s ease;
+    }
+    .lt-wrap #lt-form .lt-grid input:focus,
+    .lt-wrap #lt-form .lt-grid select:focus{
+        border-color:#0ea5e9;
+        background:rgba(255,255,255,.98);
+        box-shadow:0 0 0 4px rgba(14,165,233,.13),0 5px 14px rgba(14,165,233,.08);
+    }
+    .lt-wrap #lt-form .lt-grid input[readonly]{
+        color:#334155;
+        background:linear-gradient(135deg,rgba(226,232,240,.82),rgba(248,250,252,.95));
+        border-style:dashed;
+        font-weight:700;
+    }
+    .lt-wrap .lt-plate-search{
+        position:relative;
+        padding:18px;
+        gap:12px;
+        border:1px solid rgba(255,255,255,.75);
+        border-radius:20px;
+        background:linear-gradient(125deg,rgba(255,255,255,.82),rgba(224,242,254,.64),rgba(236,253,245,.60));
+        box-shadow:0 14px 35px rgba(15,23,42,.085),inset 0 1px 0 rgba(255,255,255,.95);
+        backdrop-filter:blur(18px);
+        -webkit-backdrop-filter:blur(18px);
+        overflow:hidden;
+        isolation:isolate;
+    }
+    .lt-wrap .lt-plate-search:before{
+        content:"";
+        position:absolute;
+        z-index:-1;
+        inset:0 auto 0 -45%;
+        width:35%;
+        pointer-events:none;
+        background:linear-gradient(105deg,transparent,rgba(255,255,255,.65),transparent);
+        transform:skewX(-18deg);
+        animation:lt-glass-shimmer 5.5s ease-in-out infinite;
+    }
+    .lt-wrap .lt-plate-search>label{
+        color:#0f172a;
+        font-size:12px;
+        letter-spacing:.08em;
+        white-space:nowrap;
+    }
+    .lt-wrap .lt-plate-search .lt-plate-input{
+        box-sizing:border-box;
+        width:clamp(220px,35vw,370px);
+        max-width:100%;
+        min-height:48px;
+        padding:12px 18px;
+        border:1px solid rgba(100,116,139,.38);
+        border-radius:14px;
+        outline:none;
+        color:#0f172a;
+        background:rgba(255,255,255,.78);
+        box-shadow:inset 0 1px 2px rgba(15,23,42,.04),0 5px 16px rgba(15,23,42,.05);
+        font-size:16px;
+        font-weight:750;
+        letter-spacing:.09em;
+        text-transform:uppercase;
+        transition:border-color .22s ease,box-shadow .22s ease,background .22s ease,transform .22s ease;
+    }
+    .lt-wrap .lt-plate-search .lt-plate-input::placeholder{
+        color:#94a3b8;font-weight:500;letter-spacing:.015em;text-transform:none;
+    }
+    .lt-wrap .lt-plate-search .lt-plate-input:focus{
+        border-color:#0284c7;
+        background:rgba(255,255,255,.98);
+        box-shadow:0 0 0 4px rgba(14,165,233,.16),0 10px 24px rgba(2,132,199,.14);
+        transform:translateY(-1px);
+    }
+    .lt-wrap .lt-plate-search .lt-btn{
+        min-height:46px;
+        padding:11px 22px;
+        border-radius:13px;
+        background:linear-gradient(135deg,#0369a1,#0f766e);
+        box-shadow:0 8px 18px rgba(3,105,161,.22);
+        font-weight:800;
+        letter-spacing:.045em;
+    }
+    @keyframes lt-glass-enter{
+        from{opacity:0;transform:translateY(9px)}
+        to{opacity:1;transform:translateY(0)}
+    }
+    @keyframes lt-glass-shimmer{
+        0%,18%{left:-45%;opacity:0}
+        28%{opacity:1}
+        55%,100%{left:125%;opacity:0}
+    }
+    @media(max-width:640px){
+        .lt-wrap .lt-plate-search{align-items:stretch;padding:14px;border-radius:16px}
+        .lt-wrap .lt-plate-search>label{width:100%}
+        .lt-wrap .lt-plate-search .lt-plate-input{width:100%;font-size:16px}
+        .lt-wrap .lt-plate-search .lt-btn{width:100%}
+        .lt-wrap #lt-form .lt-grid>div{padding:10px}
+    }
+    @media(prefers-reduced-motion:reduce){
+        .lt-wrap #lt-form .lt-grid>div,.lt-wrap .lt-plate-search:before{animation:none!important}
+        .lt-wrap #lt-form .lt-grid>div,.lt-wrap #lt-form .lt-grid input,
+        .lt-wrap #lt-form .lt-grid select,.lt-wrap .lt-plate-search .lt-plate-input{transition:none!important}
+    }
+    </style>
+    <style>.ticket-stage{
+    width:198mm;
+    height:283mm;
+    margin:10px auto;
+    position:relative;
+}
+
+.ticket-stage .sheet{
+    margin:0;
+    transform-origin:top left;
+}
+
+#zoomLevel{
+    display:inline-block;
+    min-width:52px;
+    text-align:center;
+    font-weight:bold;
+}</style>
+    <style>
+.tk .ic {
+    text-align: center !important;
+    vertical-align: middle !important;
+}
+    .tk .dc .doc-header th {
+        background:#F4B183;
+        color:#000;
+        font-weight:bold;
+    }
+
+    /* PPE - YELLOW GREEN */
+    .tk .dc .ppe-header th {
+        background:#A9D18E;
+        color:#000;
+        font-weight:bold;
+    }
+    
+/* Keep VIEW, EDIT and DELETE fully visible */
+.lt-t td.lt-actions,
+.lt-t td:last-child {
+    white-space: nowrap;
+    min-width: 0;
+    padding-left: 5px;
+    padding-right: 5px;
+}
+
+.lt-t td.lt-actions .lt-btn,
+.lt-t td:last-child .lt-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    min-width: 0;
+    margin: 2px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.lt-t td.lt-actions form,
+.lt-t td:last-child form {
+    display: inline-block;
+    margin: 0;
+    vertical-align: middle;
+}
+
+
+    .lt-t td:last-child .lt-btn,
+    .lt-t td:last-child form {
+        display: inline-block;
+        vertical-align: middle;
+        margin-right: 4px;
+    }
+
+    .lt-t td:last-child form {
+        margin: 0;
+    }
+</style>
+    <div class="lt-wrap">
+    <h2>Loading Ticket</h2>
+    <div class="lt-tabs">
+<?php $ltCreateColor = ((int)tks_active_phase() === 1)
+         ? (defined('TKS_COLOR_PHASE1') ? TKS_COLOR_PHASE1 : '#4f46e5')
+         : (defined('TKS_COLOR_PHASE2') ? TKS_COLOR_PHASE2 : '#00bcd4'); ?>
+     <a class="lt-tab-create {!! $tab === 'create' ? 'on' : '' !!}" style="--lt-tab:{{ $ltCreateColor }}" href="{{ $self }}?tab=create">Create Ticket</a>
+     <a class="lt-tab-history {!! $tab === 'history' ? 'on' : '' !!}" href="{{ $self }}?tab=history">Ticket History</a>
+     <a class="lt-tab-trucks {!! $tab === 'trucks' ? 'on' : '' !!}" href="{{ $self }}?tab=trucks">Trucks</a>
+    </div>
+ <div class="lt-box">
+
+<?php $createdTicket = (int)($_GET['created'] ?? 0); ?>@if ($createdTicket > 0)
+<script>
+window.addEventListener('load', function() {
+    alert('Loading Ticket #{!! (int)$createdTicket !!} created successfully!');
+});
+</script>
+@endif<?php if ($flash) {
+    echo '<div class="lt-msg ' . h($flash[0]) . '">' . h($flash[1]) . '</div>';
+} ?>
+
+    @if ($tab === 'create')<?php $plateQ = lt_plate($_GET['plate'] ?? '');
+        $driverQ = lt_text($_GET['driver'] ?? '');
+        $trucks = lt_trucks_load();
+
+        /* ---- AUTHORITY MODE (admin only): the page was opened from an approved Authority to Withdraw. Nothing is created or deducted here;
+           the ticket is only created when the Admin presses the create button, through the normal 'generate' action. ---- */
+        $authReq = null; $authId = ''; $authTicketNo = 0; $authNoPlate = false; $authQ = '';
+        if (!empty($_GET['authority']) && app_is_admin()) {
+            $authId = trim((string)$_GET['authority']);
+            $authReq = auth_find(auth_load(), $authId);
+            if (!$authReq) { echo '<div class="lt-msg err">Authority to Withdraw not found.</div>'; $authId = ''; }
+            elseif (($authReq['status'] ?? '') !== 'Approved') { echo '<div class="lt-msg err">Authority ' . h($authReq['control_no']) . ' is not approved yet (status: ' . h($authReq['status']) . ').</div>'; $authReq = null; $authId = ''; }
+            else {
+                $authQ = '&authority=' . urlencode($authId);
+                $authTicketNo = auth_existing_ticket($authReq);
+                $authNoPlate = trim((string)($authReq['plate_no'] ?? '')) === '';
+            }
+        }
+
+        $plateMatches = $plateQ !== ''
+            ? lt_trucks_by_plate($trucks, $plateQ)
+            : [];
+
+        $truck = null;
+
+        if ($plateQ !== '' && $driverQ !== '') {
+            $truck = lt_truck_find($trucks, $plateQ, $driverQ);
+            /* authority link carried a driver name that is not registered for this plate: fall back to the normal driver selection */
+            if (!$truck && $authReq && $plateMatches) { $driverQ = ''; }
+        } ?>
+     @if ($authReq)<?php $aVol = auth_req_volumes($authReq); ?>
+     <div class="lt-msg ok" style="border-width:2px">
+      <b>Authority to Withdraw {{ $authReq['control_no'] }} &mdash; APPROVED.</b>
+      @if ($authTicketNo > 0)
+       <br>Loading Ticket #{!! (int)$authTicketNo !!} has already been created from this Authority.
+       <a class="lt-btn" style="margin-left:8px" target="_blank" href="{{ $self }}?view=ticket&amp;no={!! (int)$authTicketNo !!}">OPEN LOADING TICKET #{!! (int)$authTicketNo !!}</a>
+      
+       
+      @endif
+     </div>
+     @if ($authNoPlate && $authTicketNo <= 0)
+     <div class="lt-msg err">This Authority has no Plate Number. Please select or enter the correct truck before creating the Loading Ticket.</div>
+     @endif
+     @endif
+     @if (lt_can_switch_phase())
+     {!! tks_phase_switch_css() !!}
+     {!! tks_phase_switch_html((int)tks_active_phase()) !!}
+     <script>
+     (function(){
+       var sw=document.getElementById('ph-sw'), btn=document.getElementById('ph-btn'), msg=document.getElementById('ph-msg'), CSRF={!! json_encode($csrf) !!}, busy=false, dirty=false;
+       if(!sw||!btn) return;
+       /* any change inside the ticket form counts as unsaved work (the page reloads after a switch) */
+       ['input','change'].forEach(function(ev){ document.addEventListener(ev,function(e){ if(e.target&&e.target.closest&&e.target.closest('#lt-form')) dirty=true; },true); });
+       btn.addEventListener('click',function(){
+         if(busy) return;
+         var cur=(sw.getAttribute('data-phase')==='1')?1:2, next=(cur===1)?2:1;
+         if(dirty&&!confirm('Switching to PHASE '+next+' reloads this page. The ticket entries you have not generated yet will be cleared. Switch anyway?')) return;
+         var fd=new FormData(); fd.append('csrf',CSRF); fd.append('action','set_phase'); fd.append('phase',next);
+         busy=true; btn.disabled=true; msg.textContent='';
+         PhSwitch.set(next); PhSwitch.busy(true);            /* instant, optimistic animation; reverted if the save fails */
+         function undo(t){ busy=false; btn.disabled=false; PhSwitch.busy(false); PhSwitch.set(cur); msg.textContent=t; }
+         fetch(location.pathname,{method:'POST',body:fd,credentials:'same-origin'}).then(function(r){return r.json();}).then(function(j){
+           if(j&&j.ok){ PhSwitch.set(j.phase); PhSwitch.busy(false); PhSwitch.arrive(); PhSwitch.leave(document.querySelector('.main')); setTimeout(function(){ if(window.paFuelSaveLoadingTicketDraft){ window.paFuelSaveLoadingTicketDraft(); } location.reload(); },520); }
+           else { undo((j&&j.error)||'Could not switch phase.'); }
+         }).catch(function(){ undo('Could not switch phase. Please try again.'); });
+       });
+     })();
+     </script>
+     @endif
+     <form method="get" class="lt-row lt-plate-search"><input type="hidden" name="tab" value="create"><?php if ($authId !== '') { echo '<input type="hidden" name="authority" value="' . h($authId) . '">'; } ?>
+      <label><b>PLATE NUMBER</b></label>
+      <input class="lt-plate-input" name="plate" value="{{ $plateQ }}" placeholder="Enter plate number " style="text-transform:uppercase" autofocus>
+      <button class="lt-btn">SEARCH</button></form>
+     @if ($plateQ !== '' && !$plateMatches)
+
+    <div class="lt-msg err lt-no-truck-alert" role="alert" aria-live="polite">
+        <span class="lt-alert-icon" aria-hidden="true">
+            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0Z"/>
+                <path d="M12 9v4"/><path d="M12 17h.01"/>
+            </svg>
+        </span>
+        <span>
+            <strong class="lt-alert-title">TRUCK NOT FOUND</strong>
+            <p class="lt-alert-copy">We couldn’t find a registered truck matching plate number
+                <span class="lt-plate-chip">{{ $plateQ }}</span>.
+                Check the plate number and try again, or contact an administrator if this truck needs to be registered.
+            </p>
+        </span>
+    </div>
+
+@elseif ($plateQ !== '' && count($plateMatches) > 1 && $driverQ === '')
+
+    <h3>SELECT DRIVER</h3>
+
+    <p>
+        Plate number <b>{{ $plateQ }}</b> has multiple drivers.
+        Please select the driver for this loading ticket.
+    </p>
+
+    <form method="get" class="lt-row">
+
+        <input type="hidden"
+               name="tab"
+               value="create">
+        <?php if ($authId !== '') { echo '<input type="hidden" name="authority" value="' . h($authId) . '">'; } ?>
+
+        <input type="hidden"
+               name="plate"
+               value="{{ $plateQ }}">
+
+        <label><b>DRIVER</b></label>
+
+        <select name="driver" required style="padding:7px;min-width:260px;">
+
+            <option value="">-- SELECT DRIVER --</option>
+
+            @foreach ($plateMatches as $match)
+
+                <option value="{{ $match['driver'] }}">
+                    {{ $match['driver'] }}
+                    {!! $match['status'] !== 'ACTIVE' ? ' - INACTIVE' : '' !!}
+                </option>
+
+            @endforeach
+
+        </select>
+
+        <button class="lt-btn">
+            SELECT DRIVER
+        </button>
+
+    </form>
+
+@elseif ($plateQ !== '' && count($plateMatches) === 1 && $driverQ === '')<?php $truck = $plateMatches[0];
+
+    if ($truck['status'] !== 'ACTIVE') {
+        echo '<div class="lt-msg err">Truck ' .
+             h($plateQ) .
+             ' / ' .
+             h($truck['driver']) .
+             ' is INACTIVE and cannot be loaded.</div>';
+
+        $truck = null;
+    } ?>
+
+@elseif ($truck && $truck['status'] !== 'ACTIVE')
+
+    <div class="lt-msg err">
+        Truck {{ $plateQ }} /
+        {{ $truck['driver'] }}
+        is INACTIVE and cannot be loaded.
+    </div>
+
+    <?php $truck = null; ?>
+
+@endif
+
+<?php if ($truck && $authReq && $authTicketNo > 0) { $truck = null; } ?>
+@if ($truck)<?php $now = lt_now();
+    $next = lt_next_number(lt_tickets_load());
+    /* authority mode: how the Authority's compartments map onto THIS truck */
+    $aFits = false; $aAlloc = []; $aReq = [];
+    if ($authReq) { [$aFits, $aAlloc] = auth_alloc_for_truck($authReq, lt_active($truck)); $aReq = auth_req_volumes($authReq); } ?>
+     <hr><h3>CREATE LOADING TICKET</h3>
+     <form method="post" id="lt-form" target="_blank">
+      <input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="generate"><input type="hidden" name="phase" value="{!! (int)tks_active_phase() !!}"><input type="hidden" name="plate" value="{{ $truck['plate'] }}"><?php if ($authReq) { echo '<input type="hidden" name="authority_id" value="' . h($authId) . '">'; } ?>
+      <input type="hidden"
+       name="selected_driver"
+       value="{{ $truck['driver'] }}">
+      <div class="lt-grid">
+       <div><label>Plate Number</label><input value="{{ $truck['plate'] }}" readonly></div>
+       <div><label>Account</label><input value="{{ $truck['account'] }}" readonly></div>
+       <div><label>Hauler</label><input value="{{ $truck['hauler'] }}" readonly></div>
+       <div><label>Driver</label><input value="{{ $truck['driver'] }}" readonly></div>
+       <div><label>Date </label><input type="date" name="date" value="{{ $authReq ? $authReq['pickup_date'] : $now->format('Y-m-d') }}" required></div>
+       <div><label>Loading Ticket No.</label><input type="number" name="ticket_no" min="1" max="999999999" value="{{ $next }}" required></div>
+       <div><label>Authority to Load</label><input name="authority" maxlength="60"></div>
+       <div>
+        <label>Seals</label>
+        <input
+            name="seals_qty"
+            id="seals_qty"
+            maxlength="20"
+            inputmode="numeric"
+            value="{{ ($authReq && preg_replace('/\D/', '', (string)($authReq['total_seals'] ?? '')) !== '') ? preg_replace('/\D/', '', (string)$authReq['total_seals']) : $truck['seals'] }}"
+        >
+    </div>
+
+    <div>
+        <label>Valve Box</label>
+        <input
+            name="valve_box"
+            id="valve_box"
+            maxlength="20"
+            inputmode="numeric"
+            value="{{ LT_DEFAULT_VALVE_BOX }}"
+        >
+    </div>
+
+   <?php $previousCompEnd = lt_previous_comp_end($truck['plate']);
+
+ if ($previousCompEnd === '') {
+    $previousCompEnd = (string)LT_FIRST_COMP_SEAL_START;
+} else {
+    $previousCompEnd = (string)((int)$previousCompEnd + 1);
+} ?>
+<div>
+    <label>Compartment seals</label>
+    <input
+        name="comp_qty"
+        id="comp_qty"
+        maxlength="20"
+        inputmode="numeric"
+        value=""
+    >
+</div>
+
+<div>
+    <label>Compartment seal start</label>
+    <input
+    name="comp_start"
+    id="comp_start"
+    maxlength="20"
+    inputmode="numeric"
+    value="{{ $previousCompEnd }}"
+>
+</div>
+
+<div>
+    <label>Compartment seal end</label>
+    <input
+        name="comp_end"
+        id="comp_end"
+        maxlength="20"
+        inputmode="numeric"
+        value=""
+        required
+        autocomplete="off"
+    >
+</div>
+       <div><label>Prepared by </label><input name="prepared_by" maxlength="30" value="{{ LT_DEFAULT_PREPARED }}"></div>
+       <div><label>Inspected by 1 (O/OA)</label><input name="insp1" maxlength="20" value="{{ LT_DEFAULT_INSP1 }}"></div>
+       <div><label>Inspected by 2 (O/OA)</label><input name="insp2" maxlength="20" value="{{ LT_DEFAULT_INSP2 }}"></div>
+       <div><label>Inspected by 3 (TS)</label><input name="insp3" maxlength="20" value="{{ LT_DEFAULT_INSP3 }}"></div>
+       <div>
+    <label>IC No.</label>
+    <input name="ic_no" maxlength="40">
+</div>
+
+<div>
+    <label>GANTRY / BAY</label>
+
+<select name="gantry_bc"  style="width:100%;padding:6px;">
+
+    <option value="">-- SELECT GANTRY / BAY --</option>
+
+    <optgroup label="GANTRY 1">
+        <option value="G1/BAY-1">G1/BAY-1</option>
+        <option value="G1/BAY-2">G1/BAY-2</option>
+    </optgroup>
+
+    <optgroup label="GANTRY 2">
+        <option value="G2/BAY-3">G2/BAY-3</option>
+        <option value="G2/BAY-4">G2/BAY-4</option>
+    </optgroup>
+
+    <optgroup label="GANTRY 3">
+        <option value="G3/BAY-5">G3/BAY-5</option>
+        <option value="G3/BAY-6">G3/BAY-6</option>
+    </optgroup>
+
+    <optgroup label="GANTRY 4">
+        <option value="G4/BAY-7">G4/BAY-7</option>
+        <option value="G4/BAY-8">G4/BAY-8</option>
+    </optgroup>
+
+</select>
+</div>
+      </div>
+      <h3>COMPARTMENTS</h3>
+      <style>
+#lt-form .lt-product-select{min-width:126px;max-width:100%;font-weight:700;border:1px solid #b8c2b8;border-radius:5px;padding:6px;background:#fff;color:#111}
+#lt-form .lt-product-select option{font-weight:700}
+#lt-form .lt-product-select.pf-prod-r95{background:#fff!important;color:#111!important;border:2px solid #dc2626!important;box-shadow:0 0 0 1px #dc262622;transition:border-color .18s ease,box-shadow .18s ease;animation:pfProductBorderPulse 2.4s ease-in-out infinite}
+#lt-form .lt-product-select.pf-prod-r91{background:#fff!important;color:#111!important;border:2px solid #16a34a!important;box-shadow:0 0 0 1px #16a34a22;transition:border-color .18s ease,box-shadow .18s ease;animation:pfProductBorderPulse 2.4s ease-in-out infinite}
+#lt-form .lt-product-select.pf-prod-diesel{background:#fff!important;color:#111!important;border:2px solid #ca8a04!important;box-shadow:0 0 0 1px #ca8a0422;transition:border-color .18s ease,box-shadow .18s ease;animation:pfProductBorderPulse 2.4s ease-in-out infinite}
+#lt-form .lt-product-select.pf-prod-ethanol{background:#fff!important;color:#111!important;border:2px solid #2563eb!important;box-shadow:0 0 0 1px #2563eb22;transition:border-color .18s ease,box-shadow .18s ease;animation:pfProductBorderPulse 2.4s ease-in-out infinite}
+#lt-form .lt-product-select.pf-prod-noload{background:#fff!important;color:#111!important;border:2px solid #111!important;box-shadow:0 0 0 1px #1112;transition:border-color .18s ease,box-shadow .18s ease;animation:pfProductBorderPulse 2.4s ease-in-out infinite}
+#lt-form .lt-product-select option{font-weight:700;background:#fff;color:#111}
+
+
+
+
+
+</style>
+<style>
+#lt-form .lt-product-select{background:#fff!important;color:#111!important;border:2px solid #b8c2b8;border-radius:5px;box-shadow:none!important;animation:none!important;transition:border-color .12s ease;}
+#lt-form .lt-product-select.pf-prod-r95{border-color:#dc2626!important}
+#lt-form .lt-product-select.pf-prod-r91{border-color:#16a34a!important}
+#lt-form .lt-product-select.pf-prod-diesel{border-color:#ca8a04!important}
+#lt-form .lt-product-select.pf-prod-ethanol{border-color:#2563eb!important}
+#lt-form .lt-product-select.pf-prod-noload{border-color:#111!important}
+#lt-form .lt-product-select option{background:#fff;color:#111}
+.lt-driver-row input{width:280px;max-width:100%;min-width:0;padding:9px 11px;border:1px solid #cbd5e1;border-radius:7px;font-size:14px;box-sizing:border-box;flex:0 1 280px}
+@media(max-width:600px){.lt-driver-row{align-items:stretch!important}.lt-driver-row input{width:100%;max-width:100%}}
+</style>
+<script>(function(){function paint(s){s.classList.remove('pf-prod-r95','pf-prod-r91','pf-prod-diesel','pf-prod-ethanol','pf-prod-noload');var v=(s.value||'').trim().toUpperCase().replace(/\s+/g,' ');if(v==='R95'||v.indexOf('R95')===0)s.classList.add('pf-prod-r95');else if(v==='R91'||v.indexOf('R91')===0)s.classList.add('pf-prod-r91');else if(v==='ADO'||v==='DIESEL'||v.indexOf('BIODIESEL')>=0)s.classList.add('pf-prod-diesel');else if(v==='ETHANOL'||v==='ETH'||v.indexOf('ETHANOL')>=0)s.classList.add('pf-prod-ethanol');else if(v==='X'||v===''||v.indexOf('NO LOAD')>=0)s.classList.add('pf-prod-noload');}document.addEventListener('change',function(e){if(e.target&&e.target.matches('#lt-form .lt-product-select'))paint(e.target);});document.querySelectorAll('#lt-form .lt-product-select').forEach(paint);})();</script>
+@if ($authReq && !$aFits)<div class="lt-msg err" style="margin:6px 0">The Authority has no compartment allocation that fits truck {{ $truck['plate'] }}. Assign the products below; the loaded volume of each compartment is calculated exactly from the Authority (a compartment may be only partly filled).</div>@endif
+      <table class="lt-t"><tr><th>Compartment</th><th>Capacity</th><th>Product</th><th>Remarks</th></tr>
+      @foreach (lt_active($truck) as $i => $cap)<?php $aLocked = false; $aProd = $authReq ? ($aAlloc[$i]['p'] ?? 'X') : ''; $aVolI = ($authReq && isset($aAlloc[$i])) ? (int)$aAlloc[$i]['v'] : 0; ?>
+       <tr><td><b>{!! $i !!}</b></td><td>{{ number_format($cap) }} L</td>
+        <td><select name="product[{!! $i !!}]" class="lt-product-select" data-cap="{!! $authReq ? ($aLocked ? $aVolI : 0) : $cap !!}" data-capacity="{!! $cap !!}" data-n="{!! $i !!}">
+          <option value="" selected>-- SELECT PRODUCT --</option>
+          <option value="X">X - NO LOAD</option>
+          <?php $availableProducts = $authReq ? array_intersect_key(lt_products(), array_flip(array_keys(AUTH_PRODUCTS))) : lt_products();
+            unset($availableProducts['X']);
+            foreach ($availableProducts as $k => $lbl) {
+                echo '<option value="' . h($k) . '">' . h($lbl) . '</option>';
+            } ?>
+        </select></td>
+        <td><select name="remarks[{!! $i !!}]"><option>TRUE</option><option>FALSE</option></select></td></tr>
+      @endforeach</table>
+      @if ($authReq)
+      <script>
+      (function(){
+        var REQ={!! json_encode($aReq) !!}, sels=[].slice.call(document.querySelectorAll('#lt-form select[data-capacity]'));
+        /* Selected product controls the product label; the approved grand total is fixed.
+           A selected R91/ADO compartment remains that product even if its original line total was zero. */
+        function realloc(){
+          var total=(REQ.R95||0)+(REQ.R91||0)+(REQ.ADO||0), rem=total;
+          sels.forEach(function(s){var cap=parseInt(s.getAttribute('data-capacity'),10)||0,p=s.value,a=0;
+            if(p && p!=='X' && rem>0){a=Math.min(cap,rem);rem-=a;}
+            s.setAttribute('data-cap',a);
+          });
+          if(rem>0){sels.forEach(function(s){if(rem<=0)return;if(s.value==='X'){s.value='R95';var cap=parseInt(s.getAttribute('data-capacity'),10)||0,a=Math.min(cap,rem);s.setAttribute('data-cap',a);rem-=a;}});}
+        }
+        sels.forEach(function(s){ s.addEventListener('change',realloc); });
+        realloc();
+      })();
+      </script>
+      @endif
+      <div class="lt-tot">
+    TOTAL VOLUME: <span id="t-total">0</span> L<br>
+    R95: <span id="t-R95">0</span> L<br>
+    R91: <span id="t-R91">0</span> L<br>
+    ADO: <span id="t-ADO">0</span> L<br>
+    ETHANOL: <span id="t-ETHANOL">0</span> L
+</div>
+      <?php $tkState = tks_state(); ?>
+      <style>
+        .tk-wrap{border:2px solid #143d24;border-radius:6px;padding:12px;margin:16px 0;background:#fafbf9}
+        .tk-wrap>h3{margin:0 0 10px}
+        .tk-grid{display:grid;gap:8px;margin-bottom:8px}.tk-grid.g3{grid-template-columns:repeat(3,1fr)}.tk-grid.g4{grid-template-columns:repeat(4,1fr)}
+        @media(max-width:820px){.tk-grid.g3,.tk-grid.g4{grid-template-columns:repeat(2,1fr)}}@media(max-width:480px){.tk-grid.g3,.tk-grid.g4{grid-template-columns:1fr}}
+        .tk-grp{font-size:11px;font-weight:bold;letter-spacing:.5px;color:#143d24;margin:8px 0 4px}
+        .tk-box{background:#fff;border:1px solid #ccc;border-top:6px solid var(--c);border-left:4px solid var(--c);border-radius:6px;padding:7px 9px}
+        .tk-no{font-size:11px;font-weight:bold;color:#555}.tk-prod{font-size:14px;font-weight:bold;color:var(--c);margin-bottom:2px}
+        .tk-l{font-size:10px;font-weight:bold;color:#555;margin-top:4px}.tk-v{font-size:14px;font-weight:bold}.tk-v.rl{color:#b91c1c}
+        .tk-st{margin-top:6px;padding:4px 6px;border-radius:4px;font-weight:bold;font-size:12px;background:#eee}
+        .tk-st.ok{background:#e3f4e6;color:#166534}.tk-st.bad{background:#fde5e5;color:#b91c1c}.tk-st.none{background:#eef0ee;color:#555}
+        .tk-eth{margin-top:4px;font-size:11px;color:#555}
+        .tk-ph{display:inline-block;margin-left:8px;padding:2px 10px;border-radius:999px;color:#fff;font-size:11px;font-weight:bold;letter-spacing:.5px;vertical-align:middle}
+        .tk-ph.p1{background:#4f46e5}.tk-ph.p2{background:#00bcd4}
+        .tk-warn{margin:6px 0;padding:8px 10px;border-radius:6px;background:#fff6d6;border:1px solid #f0dc8f;color:#8a6400;font-weight:bold;font-size:12px}
+        .tk-lbls{margin-top:3px;display:flex;gap:6px;flex-wrap:wrap}.tk-lbls span{padding:1px 8px;border-radius:999px;color:#fff;font-size:10.5px;font-weight:bold}
+      </style>
+      <div class="tk-wrap" id="tk-wrap">
+       <?php $tkPhase = (int)$tkState['phase']; ?>
+       <h3>TANK PRODUCT AVAILABILITY <span style="font-size:12px;font-weight:normal;color:#555"></span> <span class="tk-ph p{!! $tkPhase !!}">ACTIVE PHASE: PHASE {!! $tkPhase !!}</span></h3>
+       @if ($tkPhase === 1)
+       <?php $tkP1Block = !$tkState['p1']['set'] ? 'PHASE 1 tank configuration has not been saved yet. Save it in the Fuel Tank Loading Planner (Phase 1) before creating a Phase 1 ticket.' : ($tkState['p1']['problem'] !== '' ? 'PHASE 1 tank configuration is invalid: ' . $tkState['p1']['problem'] : ''); ?>
+       @if ($tkP1Block !== '')<div class="tk-warn">{{ $tkP1Block }}</div>@endif
+       <div class="tk-grp">PHASE 1 ASSIGNED TANKS (ONE SOURCE TANK PER GROUP)</div>
+       <div class="tk-grid g4">
+       @foreach ($tkState['p1']['active_tanks'] as $a)<?php $k = $a['key']; ?>
+        <div class="tk-box" style="--c:{{ $a['color'] }}" data-p="{{ $k }}" data-cur="{!! (int)$tkState['tanks'][$k]['current'] !!}" data-unp="{!! (int)$tkState['tanks'][$k]['unpumpable'] !!}">
+         <div class="tk-no">TANK {!! (int)$a['tank'] !!}</div><div class="tk-prod">{{ $a['label'] }}</div>
+         @if ($a['role'] === 'MOGAS')<div class="tk-lbls"><span style="background:{{ TKS_COLOR_R91 }}">R91 &rarr; Tank {!! (int)$a['tank'] !!}</span><span style="background:{{ TKS_COLOR_R95 }}">R95 &rarr; Tank {!! (int)$a['tank'] !!}</span></div><div class="tk-eth">R91 and R95 use this ONE tank</div>@endif
+         @if ($a['role'] === 'DIESEL' && isset($tkState['p1']['cfg']['ADO']))<div class="tk-eth">{{ $tkState['p1']['cfg']['ADO']['text'] }}</div>@endif
+         @if ($a['role'] === 'MOGAS')<div class="tk-eth">{{ $tkState['p1']['cfg']['R95']['text'] }} (R95)<br>{{ $tkState['p1']['cfg']['R91']['text'] }} (R91)</div>@endif
+         <div class="tk-l">CURRENT VOLUME</div><div class="tk-v">{{ number_format($tkState['tanks'][$k]['current']) }} L</div>
+         <div class="tk-l">LOADABLE VOLUME ( {{ number_format($tkState['tanks'][$k]['unpumpable']) }} L)</div><div class="tk-v">{{ number_format($tkState['tanks'][$k]['loadable']) }} L</div>
+         <div class="tk-l">{!! ($a['role'] === 'ETHANOL' || $a['role'] === 'CME') ? 'SOURCE DEDUCTION (THIS TICKET)' : 'RECENT LOAD (THIS TICKET)' !!}</div><div class="tk-v rl"><span class="tk-load">0</span> L</div>
+         <div class="tk-l">VOLUME AFTER THIS TICKET</div><div class="tk-v"><span class="tk-after">0</span> L</div>
+         <div class="tk-st none"></div>
+        </div>
+       @endforeach
+       </div>
+       @else
+       <?php $tkP1Block = ''; ?>
+       @foreach (['product', 'source'] as $tkGrp)
+       <div class="tk-grp">{!! $tkGrp === 'product' ? 'PRODUCT TANKS' : 'SOURCE TANKS (ETHANOL / CME)' !!}</div>
+       <div class="tk-grid {!! $tkGrp === 'product' ? 'g3' : 'g4' !!}">
+       @foreach (tks_tanks() as $k => $t)<?php if ($t['kind'] !== $tkGrp) { continue; } ?>
+        <div class="tk-box" style="--c:{{ $t['color'] }}" data-p="{{ $k }}" data-cur="{!! (int)$tkState['tanks'][$k]['current'] !!}" data-unp="{!! (int)$tkState['tanks'][$k]['unpumpable'] !!}">
+         <div class="tk-no">TANK {!! (int)$t['tank'] !!}</div><div class="tk-prod">{{ $t['label'] }}</div>
+         @if (isset($tkState['cfg'][$k]))<div class="tk-eth">{{ $tkState['cfg'][$k]['text'] }} &middot; <span style="color:{{ $tkState['cfg'][$k]['src_color'] }};font-weight:bold">Source: {{ $tkState['cfg'][$k]['source_text'] }}</span></div>@endif
+         <div class="tk-l">CURRENT VOLUME</div><div class="tk-v">{{ number_format($tkState['tanks'][$k]['current']) }} L</div>
+         <div class="tk-l">LOADABLE VOLUME ( {{ number_format($tkState['tanks'][$k]['unpumpable']) }} L)</div><div class="tk-v">{{ number_format($tkState['tanks'][$k]['loadable']) }} L</div>
+         <div class="tk-l">{!! $t['kind'] === 'source' ? 'SOURCE DEDUCTION (THIS TICKET)' : 'RECENT LOAD (THIS TICKET)' !!}</div><div class="tk-v rl"><span class="tk-load">0</span> L</div>
+         <div class="tk-l">VOLUME AFTER THIS TICKET</div><div class="tk-v"><span class="tk-after">0</span> L</div>
+         <div class="tk-st none"></div>
+        </div>
+       @endforeach
+       </div>
+       @endforeach
+       @endif
+      </div>
+      <script>
+      (function(){
+        var f=document.getElementById('lt-form'); if(!f) return;
+        var sel=f.querySelectorAll('select[data-cap]'), blocked=[];
+        var P1BLOCK={!! json_encode($tkP1Block) !!};
+        function fmt(n){ return n.toLocaleString('en-US'); }
+        /* Preview only - the SERVER recalculates everything (tks_plan) and is the authority. Same rules:
+           per compartment source = round(volume x source%), product = volume - source; sources used in order. */
+        var CFG={!! json_encode($tkState['active_cfg']) !!}, NAMES={!! json_encode(array_map(fn($x) => $x['tank'], tks_tanks())) !!};
+        function PT(p){ return CFG[p].ptank||p; }   /* physical product tank: Phase 2 = the product key itself, Phase 1 = the shared Mogas / the Diesel tank */
+        function srcTxt(keys){ return keys.map(function(k){ return 'Tank '+NAMES[k]; }).join(' + '); }
+        function update(){
+          var load={}, phys={R95:0,R91:0,ADO:0}, need={R95:0,R91:0,ADO:0}, avail={}, errs={}, msgs=[]; blocked=[];
+          document.querySelectorAll('#tk-wrap .tk-box').forEach(function(b){ var p=b.getAttribute('data-p'); load[p]=0; avail[p]=Math.max(0,(parseInt(b.getAttribute('data-cur'),10)||0)-(parseInt(b.getAttribute('data-unp'),10)||0)); });
+          sel.forEach(function(s){
+            var p=s.value, v=parseInt(s.getAttribute('data-cap'),10)||0; if(!phys.hasOwnProperty(p)||v<=0) return;
+            var sp=Math.round((CFG[p].src||0)*100), sq=Math.min(v,Math.floor((v*sp*2+10000)/20000));
+            phys[p]+=v; need[p]+=sq; load[PT(p)]+=v-sq;   /* R91 + R95 add up on the ONE Mogas tank in Phase 1 */
+          });
+          ['ADO','R91','R95'].forEach(function(p){
+            if(phys[p]<=0) return;
+            if(avail[PT(p)]<load[PT(p)]) errs[PT(p)]=true;
+            var left=need[p], tot=0, c=CFG[p], snap=JSON.parse(JSON.stringify(avail)), take={};
+            if(left<=0) return;
+            c.sources.forEach(function(k){ tot+=Math.max(0,avail[k]); });
+            c.sources.forEach(function(k){ if(left<=0) return; var t=Math.min(left,Math.max(0,avail[k])); if(t>0){ take[k]=t; avail[k]-=t; left-=t; } });
+            if(left>0){ avail=snap; take={}; c.sources.forEach(function(k){ errs[k]=true; });
+              blocked.push('Insufficient '+c.src_name+' volume in '+srcTxt(c.sources)+'. Required: '+fmt(need[p])+' L. Available: '+fmt(tot)+' L.'); }
+            Object.keys(take).forEach(function(k){ load[k]+=take[k]; });
+          });
+          document.querySelectorAll('#tk-wrap .tk-box').forEach(function(b){
+            var p=b.getAttribute('data-p'), cur=Math.max(0,(parseInt(b.getAttribute('data-cur'),10)||0)-(parseInt(b.getAttribute('data-unp'),10)||0)), full=parseInt(b.getAttribute('data-cur'),10)||0, ld=load[p]||0, st=b.querySelector('.tk-st');
+            b.querySelector('.tk-load').textContent=(ld>0?'-':'')+fmt(ld);
+            b.querySelector('.tk-after').textContent=fmt(Math.max(0,full-ld));
+            if(ld<=0&&!errs[p]){ st.className='tk-st none'; st.textContent='NO LOAD FROM CURRENT LORRY'; }
+            else if(errs[p]||cur<ld){
+              var m='\uD83D\uDED1 INSUFFICIENT VOLUME'+(cur<ld?' \u2014 SHORTAGE: '+fmt(ld-cur)+' L':'');
+              st.className='tk-st bad'; st.textContent=m;
+              if(cur<ld) blocked.push('TANK '+b.querySelector('.tk-no').textContent.replace('TANK ','')+': '+m.replace(/^\S+\s/,''));
+            } else { st.className='tk-st ok'; st.textContent='\u2713 LOADABLE'; }
+          });
+          if(P1BLOCK&&(phys.R95+phys.R91+phys.ADO)>0) blocked.push(P1BLOCK);
+          var eth=document.getElementById('tk-eth-load'); if(eth) eth.textContent=fmt(0);
+        }
+        sel.forEach(function(s){ s.addEventListener('change',update); });
+        f.addEventListener('submit',function(e){ update(); if(blocked.length){ e.preventDefault(); alert('Ticket NOT generated.\n\n'+blocked.join('\n')); } });
+        update();
+      })();
+      </script>
+      <button class="lt-btn" type="submit">{!! $authReq ? 'CREATE LOADING TICKET' : 'GENERATE LOADING TICKET' !!}</button>
+      <button class="lt-btn g" type="button" id="ltCancelDraftBtn" style="margin-left:8px">CANCEL / NEW TICKET</button>
+     </form>
+    <script>
+    <script>
+    /* New tickets never restore unfinished form values. Clear any legacy saved draft for this truck. */
+    (function () {
+        var form = document.getElementById('lt-form');
+        if (!form) return;
+        var prefix = 'pa_fuel_lt_draft_' + {!! json_encode(strtolower((string)($truck['plate'] ?? ''))) !!} + '_';
+        try {
+            Object.keys(localStorage).forEach(function (key) {
+                if (key.indexOf(prefix) === 0) localStorage.removeItem(key);
+            });
+        } catch (err) {}
+        form.querySelectorAll('.lt-product-select').forEach(function (select) {
+            select.value = '';
+        });
+        var cancel = document.getElementById('ltCancelDraftBtn');
+        if (cancel) cancel.addEventListener('click', function () {
+            if (!window.confirm('Clear this unfinished ticket and start fresh?')) return;
+            form.reset();
+            form.querySelectorAll('.lt-product-select').forEach(function (select) { select.value = ''; });
+            var start = document.getElementById('comp_start');
+            var end = document.getElementById('comp_end');
+            if (start) start.dispatchEvent(new Event('input', { bubbles: true }));
+            if (end) end.value = '';
+        });
+    })();
+    </script>
+    <script>
+    (function(){
+      var f=document.getElementById('lt-form');
+      if(!f)return;
+window.addEventListener('storage', function(e) {
+
+    if (e.key === 'lt_created_ticket' && e.newValue) {
+
+        var ticketNo = e.newValue;
+
+        localStorage.removeItem('lt_created_ticket');
+        /* The generated ticket is now complete; never restore its old form as a new ticket. */
+        if (window.paFuelClearLoadingTicketDraft) window.paFuelClearLoadingTicketDraft();
+
+        window.location.href =
+            'dashboard.php?created=' +
+            encodeURIComponent(ticketNo);
+    }
+
+});
+/* ================================================================
+   COMPARTMENT SEALS
+
+   COMPARTMENT SEALS = SEALS - VALVE BOX
+   END = START + COMPARTMENT SEALS
+
+   Example:
+   Seals = 15
+   Valve Box = 1
+   Compartment Seals = 14
+
+   Start = 15998
+   End = 16012
+   ================================================================ */
+
+var sealsQtyInput  = document.getElementById('seals_qty');
+var valveBoxInput  = document.getElementById('valve_box');
+var compQtyInput   = document.getElementById('comp_qty');
+var compStartInput = document.getElementById('comp_start');
+var compEndInput   = document.getElementById('comp_end');
+
+function calcCompartmentSeals() {
+
+    var seals = parseInt(sealsQtyInput.value, 10) || 0;
+    var valve = parseInt(valveBoxInput.value, 10) || 0;
+
+    var qty = seals - valve;
+
+    if (qty > 0) {
+        compQtyInput.value = qty;
+    } else {
+        compQtyInput.value = '';
+    }
+
+}
+
+var compEndManuallyEdited = false;
+function suggestCompartmentSealEnd(forceRecalculate) {
+    if (compEndManuallyEdited && !forceRecalculate) return;
+    var start = parseInt(compStartInput.value, 10) || 0;
+    var qty   = parseInt(compQtyInput.value, 10) || 0;
+    // Automatically calculate end using the existing project formula.
+    compEndInput.value = (start > 0 && qty > 0) ? String(start + qty) : '';
+    compEndManuallyEdited = false;
+}
+
+compEndInput.addEventListener('input', function () {
+    compEndManuallyEdited = true;
+});
+sealsQtyInput.addEventListener('input', function () {
+    calcCompartmentSeals();
+    suggestCompartmentSealEnd(true);
+});
+valveBoxInput.addEventListener('input', function () {
+    calcCompartmentSeals();
+    suggestCompartmentSealEnd(true);
+});
+compQtyInput.addEventListener('input', function () { suggestCompartmentSealEnd(true); });
+compStartInput.addEventListener('input', function () { suggestCompartmentSealEnd(true); });
+
+/* Auto-calculate the initial end; the user can then type over it. */
+calcCompartmentSeals();
+suggestCompartmentSealEnd(true);
+
+      var sel=f.querySelectorAll('select[data-cap]');
+
+      function fmt(n){
+          return n.toLocaleString('en-US');
+      }
+
+     function calc(){
+
+    var t = {
+        R95: 0,
+        R91: 0,
+        ADO: 0,
+        ETHANOL: 0
+    };
+
+    var sum = 0;
+
+    sel.forEach(function(s){
+
+        var c = parseInt(
+            s.getAttribute('data-cap'),
+            10
+        ) || 0;
+
+        /*
+         * X = NO LOAD.
+         * Do not include this compartment in totals.
+         */
+        if (s.value === 'X' || s.value === '') {
+            return;
+        }
+
+        if (t.hasOwnProperty(s.value)) {
+            t[s.value] += c;
+            sum += c;
+        }
+    });
+
+    document.getElementById('t-total').textContent = fmt(sum);
+
+    ['R95','R91','ADO','ETHANOL'].forEach(function(k){
+        document.getElementById('t-' + k).textContent = fmt(t[k]);
+    });
+}
+
+      sel.forEach(function(s){
+          s.addEventListener('change',calc);
+      });
+
+      calc();
+
+      f.addEventListener('submit',function(e){
+          for(var i=0;i<sel.length;i++){
+              if(!sel[i].value){
+                  alert(
+                      'Please select a product for Compartment ' +
+                      sel[i].getAttribute('data-n') + '.'
+                  );
+
+                  sel[i].focus();
+                  e.preventDefault();
+                  return;
+              }
+          }
+      });
+
+    })();
+    </script>
+     @endif
+
+    @elseif ($tab === 'history')<?php $histToday = lt_now();
+        $histDate  = trim((string)($_GET['history_date'] ?? ''));
+        $histOverall = ($histDate === 'overall');
+        $histDt    = DateTime::createFromFormat('!Y-m-d', $histDate, new DateTimeZone(LT_TZ));
+        if (!$histOverall && (!$histDt || $histDt->format('Y-m-d') !== $histDate)) { $histDt = clone $histToday; $histDate = $histDt->format('Y-m-d'); }
+        $histLabel = $histOverall ? 'Overall History' : $histDt->format('F j, Y');
+        $histYest  = (clone $histToday)->modify('-1 day');
+        /* Overall reads every saved ticket. Date mode keeps the existing monthly/date behavior. */
+        if ($histOverall) {
+            $histTickets = lt_tickets_load();
+        } else {
+            $histTickets = array_filter(lt_tickets_load_file(lt_month_file($histDate)), function ($t) use ($histDate) {
+                return ($t['date'] ?? '') === $histDate;
+            });
+        }
+        usort($histTickets, function ($a, $b) { return (int)$b['no'] <=> (int)$a['no']; }); /* newest first */
+        $shown = array_values($histTickets); ?>
+     <style>
+      /* Professional ticket-history panel */
+      .lt-hist-head{display:flex;align-items:center;gap:12px;margin:0 0 18px;padding:0 0 14px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-size:clamp(21px,2.3vw,28px);font-weight:850;letter-spacing:.045em}
+      .lt-hist-head:before{content:"";display:block;width:5px;height:31px;flex:0 0 5px;border-radius:8px;background:linear-gradient(180deg,#16a34a,#047857);box-shadow:0 3px 10px #16a34a30}
+      .lt-hist-toolbar{padding:18px;background:linear-gradient(135deg,#fff 0%,#f8fafc 100%);border:1px solid #e2e8f0;border-radius:16px;box-shadow:0 8px 24px #0f172a08}
+      .lt-hist-form{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+      .lt-hist-date-field{display:flex;flex-direction:column;gap:7px;min-width:min(100%,240px);flex:1}
+      .lt-hist-date-field label{color:#334155;font-size:12px;font-weight:800;letter-spacing:.075em;text-transform:uppercase}
+      .lt-hist-form input[type=date]{box-sizing:border-box;width:100%;min-height:44px;padding:10px 12px;font-size:15px;font-weight:600;color:#0f172a;background:#fff;border:1px solid #cbd5e1;border-radius:10px;outline:none;transition:border-color .18s,box-shadow .18s}
+      .lt-hist-form input[type=date]:focus{border-color:#16a34a;box-shadow:0 0 0 4px #16a34a1c}
+      .lt-hist-form .lt-btn{min-height:44px;border-radius:10px;font-weight:800;letter-spacing:.035em}
+      .lt-hist-form .lt-btn.is-loading{opacity:.7;pointer-events:none}
+      .lt-hist-quick{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 0}
+      .lt-hist-quick .lt-btn{padding:8px 13px;min-height:36px;border-radius:9px;font-size:11px;font-weight:800;letter-spacing:.04em}
+      .lt-hist-showing{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:18px 0 12px;padding:13px 16px;color:#14532d;background:linear-gradient(110deg,#f0fdf4,#f8fafc);border:1px solid #bbf7d0;border-radius:12px;font-size:12px;font-weight:850;letter-spacing:.065em;text-transform:uppercase}
+      .lt-hist-showing:before{content:"";width:9px;height:9px;display:inline-block;border-radius:50%;background:#16a34a;box-shadow:0 0 0 4px #16a34a1a}
+      .lt-hist-fade{animation:none!important;opacity:1!important;transform:none!important}
+      @keyframes ltHistFade{from{opacity:1;transform:none}to{opacity:1;transform:none}}
+      .lt-hist-empty{box-sizing:border-box;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;width:100%;max-width:none;min-height:245px;margin:0;padding:30px 22px;text-align:center;overflow:hidden;background:radial-gradient(circle at 50% 0%,#f0fdf4 0%,#fff 62%);border:1px solid #dbe5df;border-radius:18px;box-shadow:0 12px 28px #0f172a08}
+      .lt-hist-empty:before{content:"";display:flex;align-items:center;justify-content:center;width:66px;height:66px;margin-bottom:3px;border-radius:20px;background:#dcfce7;color:#15803d;box-shadow:inset 0 0 0 1px #bbf7d0}
+      .lt-hist-empty:after{content:"";position:absolute;top:0;left:0;right:0;height:4px;background:linear-gradient(90deg,#16a34a,#86efac,#16a34a)}
+      .lt-hist-empty b{display:block;margin:0;color:#0f172a;font-size:18px;font-weight:850;letter-spacing:.055em}
+      .lt-hist-empty .lt-empty-icon{display:none}
+      .lt-hist-empty .lt-empty-message{max-width:470px;color:#64748b;font-size:14px;line-height:1.65}
+      .lt-hist-empty .lt-empty-date{display:inline-block;margin-top:3px;padding:5px 10px;color:#166534;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:999px;font-size:12px;font-weight:800}
+      .lt-hist-table-wrap{overflow-x:auto;border:1px solid #e2e8f0;border-radius:13px;box-shadow:0 8px 24px #0f172a08}
+      .lt-hist-table-wrap .lt-t{margin:0}
+      .lt-hist-table-wrap .lt-t th{position:static!important;top:auto!important;z-index:auto!important;white-space:nowrap}
+      .lt-hist-table-wrap .lt-t td{vertical-align:middle}
+      .lt-hist-table-wrap .lt-t td:nth-child(1){font-weight:850;color:#166534;white-space:nowrap}
+      .lt-hist-table-wrap .lt-t td:nth-child(3){font-weight:850;color:#0f172a;white-space:nowrap}
+      .lt-hist-table-wrap .lt-t td:nth-child(5){font-variant-numeric:tabular-nums;font-weight:800;white-space:nowrap}
+      .lt-hist-table-wrap .lt-t td:last-child{min-width:260px}
+      .lt-hist-table-wrap .lt-t td:last-child .lt-btn{display:inline-flex;align-items:center;justify-content:center;margin:2px 2px 2px 0;padding:7px 10px;min-height:32px;border-radius:8px;font-size:11px;font-weight:800;text-decoration:none}
+      .lt-hist-table-wrap .lt-t tr:hover td{background:#f8fafc}
+      .lt-hist-table-wrap .lt-t td:last-child form{display:inline-block}
+      @media(max-width:640px){.lt-hist-toolbar{padding:13px}.lt-hist-form{align-items:stretch}.lt-hist-date-field{min-width:100%}.lt-hist-form>.lt-btn{width:100%}.lt-hist-quick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.lt-hist-quick .lt-btn{text-align:center}.lt-hist-showing{font-size:11px;padding:11px 12px}.lt-hist-empty{min-height:220px;padding:24px 15px}}
+      @media (prefers-reduced-motion:reduce){.lt-hist-fade{animation:none}.lt-hist-form input[type=date]{transition:none}}
+     </style>
+     <h2 class="lt-hist-head">TICKET HISTORY</h2>
+     <div class="lt-hist-toolbar">
+      <form method="get" class="lt-hist-form" id="ltHistForm"><input type="hidden" name="tab" value="history">
+       <div class="lt-hist-date-field">
+        <label for="ltHistDate">Select a date to review</label>
+        <input type="date" id="ltHistDate" name="history_date" value="{{ $histDate }}" required>
+       </div>
+       <button class="lt-btn" id="ltHistBtn" type="submit">VIEW HISTORY</button>
+      </form>
+      <div class="lt-hist-quick" aria-label="Quick history filters">
+       <a class="lt-btn g" href="{{ $self }}?tab=history&history_date={{ $histToday->format('Y-m-d') }}">TODAY</a>
+       <a class="lt-btn g" href="{{ $self }}?tab=history&history_date={{ $histYest->format('Y-m-d') }}">YESTERDAY</a>
+       <a class="lt-btn g" href="{{ $self }}?tab=history&history_date=overall">OVERALL HISTORY</a>
+      </div>
+     </div>
+     <script>
+     (function(){
+        var f = document.getElementById('ltHistForm'), b = document.getElementById('ltHistBtn');
+        if (!f || !b) { return; }
+        f.addEventListener('submit', function(){ b.classList.add('is-loading'); b.textContent = 'LOADING...'; });
+        window.addEventListener('pageshow', function(){ b.classList.remove('is-loading'); b.textContent = 'VIEW HISTORY'; });
+     })();
+     </script>
+     <div class="lt-hist-showing">SHOWING TICKETS FOR: {{ strtoupper($histLabel) }}</div>
+     @if ($histOverall)
+      <div class="ov-cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0">
+       <?php $overallTotal=0; foreach ($shown as $or) { $overallTotal += (int)($or['totals']['total'] ?? 0); } ?>
+       <div style="background:#f2f6f1;border:1px solid #cfd9cc;border-radius:8px;padding:10px;text-align:center"><b style="display:block;font-size:22px">{!! count($shown) !!}</b><span style="font-size:12px;text-transform:uppercase">Loading tickets</span></div>
+       <div style="background:#f2f6f1;border:1px solid #cfd9cc;border-radius:8px;padding:10px;text-align:center"><b style="display:block;font-size:22px">{{ number_format($overallTotal) }} L</b><span style="font-size:12px;text-transform:uppercase">Overall total loaded</span></div>
+      </div>
+     @endif
+     @if (!$shown)
+      <div class="lt-hist-empty lt-hist-fade" role="status" aria-live="polite">
+       <span class="lt-empty-icon" aria-hidden="true"></span>
+       <b>NO TICKETS FOUND</b>
+       <div class="lt-empty-message">
+        No loading tickets have been recorded for this date.
+        <div class="lt-empty-date">{{ $histLabel }}</div>
+       </div>
+       <div class="lt-empty-message">Choose another date, or use <strong>Overall History</strong> to review all saved tickets.</div>
+      </div>
+     @else
+     <div class="lt-hist-fade lt-hist-table-wrap"><table class="lt-t"><tr><th>Ticket</th><th>Date</th><th>Plate</th><th>Driver</th><th>Total (L)</th><th>Actions</th></tr>
+     @foreach ($shown as $r)
+      <tr><td>#{{ $r['no'] }}</td><td>{{ $r['date_label'] }}</td><td>{{ $r['plate'] }}</td><td>{{ $r['driver'] }}</td><td>{{ number_format($r['totals']['total']) }}</td>
+       <td>
+        <a class="lt-btn g"
+           href="{{ $self }}?view=ticket&no={!! (int)$r['no'] !!}"
+           target="_blank">VIEW</a>
+
+        <a class="lt-btn"
+           href="{{ $self }}?view=ticket&no={!! (int)$r['no'] !!}&print=1"
+           target="_blank">PRINT</a>
+
+        <a class="lt-btn g"
+           href="{{ $self }}?view=ticket&no={!! (int)$r['no'] !!}&pdf=1"
+           target="_blank">PDF</a>
+
+        <a class="lt-btn"
+           href="{{ $self }}?view=dr&no={!! (int)$r['no'] !!}">DR</a>
+
+        <a class="lt-btn"
+           href="{{ $self }}?view=wc&no={!! (int)$r['no'] !!}">WC</a>
+
+        @if ($canManage)
+            <form method="post"
+                  style="display:inline"
+                  onsubmit="return confirm('Are you sure you want to DELETE Loading Ticket #{!! (int)$r['no'] !!}? This cannot be undone.');">
+
+                <input type="hidden"
+                       name="csrf"
+                       value="{{ $csrf }}">
+
+                <input type="hidden"
+                       name="action"
+                       value="ticket_delete">
+
+                <input type="hidden"
+                       name="ticket_no"
+                       value="{!! (int)$r['no'] !!}">
+                <input type="hidden" name="history_date" value="{{ $histDate }}">
+
+                <button type="submit"
+                        class="lt-btn r">
+                    DELETE
+                </button>
+
+            </form>
+        @endif
+    </td></tr>
+     @endforeach</table></div>
+     @endif
+
+    @else<?php $trucks = lt_trucks_load(); $sq = lt_plate($_GET['q'] ?? '');
+        $edit = (string)($_GET['edit'] ?? '');
+        $show = (string)($_GET['show'] ?? ''); $isNew = !empty($_GET['new']); ?>@if (($edit !== '' || $isNew) && $canManage)<?php $tr = $edit !== '' ? ($trucks[$edit] ?? null) : null; ?><?php if ($edit !== '' && !$tr) { echo '<div class="lt-msg err">Truck not found.</div>'; }
+            else { $tr = $tr ?: ['plate' => '', 'account' => '', 'hauler' => '', 'driver' => '', 'n' => 7, 'caps' => array_fill(1, 12, 0), 'status' => 'ACTIVE', 'seals' => '']; ?>
+     <h3>{!! $edit !== '' ? 'EDIT TRUCK' : 'ADD TRUCK' !!}</h3>
+     <form method="post"><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_save"><input type="hidden" name="orig" value="{{ $edit }}">
+      <div class="lt-grid">
+       <div><label>Plate Number</label><input name="plate" value="{{ $tr['plate'] }}" required maxlength="15"></div>
+       <div><label>Account Name</label><input name="account" value="{{ $tr['account'] }}" required></div>
+       <div><label>Hauler Name</label><input name="hauler" value="{{ $tr['hauler'] }}" required></div>
+       <div class="lt-driver-list" style="grid-column:1/-1"><label>Driver Name(s)</label><div id="ltDriverFields"><div class="lt-driver-row"><input name="driver[]" value="{{ $tr['driver'] }}" maxlength="80" placeholder="Driver name" required></div></div><button type="button" class="lt-btn g" id="ltAddDriver">+ ADD DRIVER</button><small style="display:block;color:#64748b;margin-top:5px">Add every driver who may use this plate number. Driver names can change while the truck plate stays the same. Select the actual driver when creating each loading ticket.</small></div>
+       <div><label>Seals</label><input name="seals" value="{{ $tr['seals'] }}" inputmode="numeric" maxlength="6"></div>
+       <div><label>Number of Compartments</label><select name="n" id="tn"><?php for ($i = 1; $i <= 12; $i++) { echo '<option' . ($i === (int)$tr['n'] ? ' selected' : '') . '>' . $i . '</option>'; } ?></select></div>
+       <div><label>Status</label><select name="status"><option{!! $tr['status'] === 'ACTIVE' ? ' selected' : '' !!}>ACTIVE</option><option{!! $tr['status'] === 'INACTIVE' ? ' selected' : '' !!}>INACTIVE</option></select></div>
+      </div><h4>Compartment capacities (liters)</h4><div class="lt-grid">
+      <?php for ($i = 1; $i <= 12; $i++) { echo '<div><label>Compartment ' . $i . '</label><input type="number" min="0" max="100000" step="1" class="tc" data-i="' . $i . '" name="cap[' . $i . ']" value="' . ($tr['caps'][$i] > 0 ? (int)$tr['caps'][$i] : '') . '"></div>'; } ?>
+      </div><p>Total volume: <b id="tsum">0</b> L</p>
+      <button class="lt-btn" id="ltSaveBtn">SAVE</button> <a class="lt-btn g" href="{{ $self }}?tab=trucks">CANCEL</a></form>
+     <script>(function(){var list=document.getElementById('ltDriverFields'),add=document.getElementById('ltAddDriver');if(list&&add){add.addEventListener('click',function(){var row=document.createElement('div');row.className='lt-driver-row';row.style.cssText='display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap';var input=document.createElement('input');input.name='driver[]';input.maxLength=80;input.placeholder='Additional driver name (optional)';input.style.cssText='width:280px;max-width:100%;min-width:0;flex:0 1 280px';var rm=document.createElement('button');rm.type='button';rm.className='lt-btn r';rm.textContent='REMOVE';rm.addEventListener('click',function(){row.remove()});row.appendChild(input);row.appendChild(rm);list.appendChild(row);input.focus()})}var b=document.getElementById('ltSaveBtn');if(!b||!b.form){return;}var t=0;function reset(){clearTimeout(t);b.classList.remove('is-loading');b.disabled=false;b.textContent='SAVE';}b.form.addEventListener('submit',function(){setTimeout(function(){b.classList.add('is-loading');b.textContent='SAVING...';b.disabled=true;},0);t=setTimeout(reset,15000);});window.addEventListener('pageshow',reset);})();</script>
+     <script>(function(){var n=document.getElementById('tn'),c=document.querySelectorAll('.tc');function u(){var s=0,k=parseInt(n.value,10);c.forEach(function(e){var on=parseInt(e.getAttribute('data-i'),10)<=k;e.disabled=!on;if(on){s+=parseInt(e.value,10)||0;}});document.getElementById('tsum').textContent=s.toLocaleString('en-US');}n.addEventListener('change',u);c.forEach(function(e){e.addEventListener('input',u);});u();})();</script>
+     <?php } ?>@elseif ($show !== '' && isset($trucks[$show]))<?php $tr = $trucks[$show]; ?>
+     <div class="lt-truck-heading">
+      <span class="lt-truck-avatar" aria-hidden="true"><svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h11v10H3z"/><path d="M14 10h4l3 3v4h-7z"/><circle cx="7.5" cy="18" r="1.8"/><circle cx="17.5" cy="18" r="1.8"/></svg></span>
+      <div><h3>TRUCK {{ $tr['plate'] }}</h3><p class="lt-truck-subtitle">Vehicle profile and loading activity</p></div>
+     </div>
+     @if ($canManage)<form method="post" style="display:inline-block;margin:0 0 12px" onsubmit="return confirm('Are you sure? {!! $tkRows ? 'This truck has history and will be set to INACTIVE instead of deleting history.' : 'The truck will be permanently removed.' !!}');"><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_delete"><input type="hidden" name="truck_key" value="{{ $tr['key'] }}"><button class="lt-btn r">DELETE / DEACTIVATE TRUCK</button></form>@endif
+     <div class="lt-truck-facts">
+      <div class="lt-truck-fact"><span>Account</span><b>{{ $tr['account'] }}</b></div>
+      <div class="lt-truck-fact"><span>Hauler</span><b>{{ $tr['hauler'] }}</b></div>
+      <div class="lt-truck-fact"><span>Driver</span><b>{{ $tr['driver'] }}</b></div>
+      <div class="lt-truck-fact"><span>Seal Count</span><b>{{ $tr['seals'] !== '' ? $tr['seals'] : '-' }}</b></div>
+      <div class="lt-truck-fact"><span>Truck Status</span><b><span class="lt-status-pill" style="{!! $tr['status'] === 'ACTIVE' ? 'background:#dcfce7;color:#166534' : 'background:#fee2e2;color:#991b1b' !!}">{{ $tr['status'] }}</span></b></div>
+      <div class="lt-truck-fact"><span>Compartments</span><b>{!! (int)$tr['n'] !!}</b></div>
+     </div>
+     <table class="lt-t"><tr><th>Compartment</th><?php foreach (lt_active($tr) as $i => $c) { echo '<td>' . $i . '</td>'; } ?></tr>
+     <tr><th>Capacity (L)</th><?php foreach (lt_active($tr) as $c) { echo '<td>' . h(number_format($c)) . '</td>'; } ?></tr></table>
+     <p>Total volume: <b>{{ number_format(array_sum(lt_active($tr))) }} L</b></p>
+     <?php $tkPlate = lt_plate($tr['plate']); $tkDriver = lt_text($tr['driver'], 80); $tkRows = [];
+        $sumP = ['R95' => 0, 'R91' => 0, 'ADO' => 0]; $sumAll = 0;
+        foreach (lt_tickets_load() as $tx) {
+            if (lt_plate($tx['plate'] ?? '') !== $tkPlate || lt_text($tx['driver'] ?? '', 80) !== $tkDriver) { continue; }
+            $tkRows[] = $tx;
+            foreach (['R95', 'R91', 'ADO'] as $pc) { $sumP[$pc] += (int)($tx['totals'][$pc] ?? 0); }
+            $sumAll += (int)($tx['totals']['total'] ?? 0);
+        }
+        usort($tkRows, function ($a, $b) { return strcmp((string)($b['created_at'] ?? $b['date'] ?? ''), (string)($a['created_at'] ?? $a['date'] ?? '')); });
+        $tkFirst = $tkRows ? (string)($tkRows[count($tkRows) - 1]['date'] ?? '') : ''; $tkLast = $tkRows ? (string)($tkRows[0]['date'] ?? '') : '';
+        $pName = ['R95' => 'R95', 'R91' => 'R91', 'ADO' => 'Biodiesel']; ?>
+     <style>.ov-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}.ov-cards div{background:#f2f6f1;border:1px solid #cfd9cc;border-radius:8px;padding:10px;text-align:center}.ov-cards b{display:block;font-size:22px;color:#143d24}.ov-cards span{font-size:12px;color:#555;text-transform:uppercase;letter-spacing:.05em}</style>
+     <h3 style="margin-top:20px">OVERALL VIEW / SUMMARY</h3>
+     <div class="ov-cards">
+      <div><b>{!! count($tkRows) !!}</b><span>Loading tickets</span></div>
+      <div><b>{{ number_format($sumAll) }} L</b><span>Total quantity loaded</span></div>
+      <?php foreach ($sumP as $pc => $pv) { echo '<div><b>' . h(number_format($pv)) . ' L</b><span>' . h($pName[$pc]) . '</span></div>'; } ?>
+     </div>
+     <div class="lt-history-title"><h4>Loading Ticket History</h4><span class="lt-truck-subtitle">Latest activity and saved loading records</span></div>
+     <div id="ovWrap" style="overflow-x:auto"><table class="lt-t" id="ovTable"><tr><th>Ticket No.</th><th>Date</th><th>Time</th><th>Products loaded</th><th>Total (L)</th><th>Seals</th><th>Authority</th><th>Status</th><th>Actions</th></tr>
+     @foreach ($tkRows as $tx)<?php $parts = []; foreach (['R95', 'R91', 'ADO'] as $pc) { $pv = (int)($tx['totals'][$pc] ?? 0); if ($pv > 0) { $parts[] = $pName[$pc] . ' ' . number_format($pv) . ' L'; } }
+        $tm = ''; $ca = (string)($tx['created_at'] ?? ''); if (strlen($ca) > 10) { try { $tm = (new DateTime($ca, new DateTimeZone(LT_TZ)))->format('h:i A'); } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $tm = ''; } }
+        $sl = trim((string)($tx['seals_qty'] ?? '')); if ($sl !== '' && (($tx['seals_start'] ?? '') !== '' || ($tx['seals_end'] ?? '') !== '')) { $sl .= ' (' . ($tx['seals_start'] ?? '') . ' - ' . ($tx['seals_end'] ?? '') . ')'; } ?>
+      <tr data-no="{!! (int)$tx['no'] !!}"><td>#{!! (int)$tx['no'] !!}</td><td>{{ $tx['date'] ?? '' }}</td><td>{{ $tm }}</td><td>{{ implode(' · ', $parts) }}</td><td>{{ number_format((int)($tx['totals']['total'] ?? 0)) }}</td><td>{{ $sl !== '' ? $sl : '-' }}</td><td>{{ (string)($tx['authority_control_no'] ?? $tx['authority'] ?? '') ?: '-' }}</td><td>{{ strtoupper((string)($tx['status'] ?? 'COMPLETED')) }}</td>
+       <td class="lt-actions"><a class="lt-btn g" target="_blank" href="{{ $self }}?view=ticket&amp;no={!! (int)$tx['no'] !!}">VIEW</a>
+       @if ($canManage)<form method="post" style="display:inline-block;margin:0" onsubmit="return confirm('Are you sure you want to delete this record? Loading Ticket #{!! (int)$tx['no'] !!} will be removed and its tank deduction restored.');"><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="ticket_delete"><input type="hidden" name="ticket_no" value="{!! (int)$tx['no'] !!}"><input type="hidden" name="return_truck" value="{{ $tr['key'] }}"><button class="lt-btn r">DELETE</button></form>@endif</td></tr>
+     @endforeach<?php if (!$tkRows) { echo '<tr><td colspan="9" class="lt-empty">No loading tickets recorded for this truck yet.</td></tr>'; } ?></table></div>
+     <p style="margin-top:14px"><a class="lt-btn g" href="{{ $self }}?tab=trucks">BACK</a>
+     </p>
+     @else
+     <div class="lt-row"><form method="get" class="lt-search-form" id="ltSearchForm" role="search"><input type="hidden" name="tab" value="trucks">
+      <label class="lt-search"><svg class="lt-search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>
+       <input name="q" id="ltSearchQ" type="search" placeholder="Search Plate, Driver or Hauler" aria-label="Search Plate, Driver or Hauler" value="{{ $sq }}" maxlength="100" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <button class="lt-btn" id="ltSearchGo">SEARCH</button>
+      <button type="button" class="lt-btn g" id="ltClear" data-active="{!! $sq !== '' ? '1' : '0' !!}" data-href="{{ $self }}?tab=trucks"{!! $sq === '' ? ' hidden' : '' !!}>&times; CLEAR</button></form>
+      <?php if ($canManage) { echo '<a class="lt-btn" href="' . h($self) . '?tab=trucks&new=1">ADD TRUCK</a>'; } ?></div><br>
+     <div id="ltResults" class="lt-results{!! $sq !== '' ? ' lt-rise' : '' !!}" style="overflow-x:auto"><table class="lt-t"><tr><th>#</th><th>Plate Number</th><th>Account</th><th>Hauler</th><th>Driver</th><th>Compartments</th><th>Seals</th><th class="lt-total-volume">Total Volume</th><th>Status</th><th>Actions</th></tr>
+     <?php $cnt = 0; ?>@foreach ($trucks as $tr)<?php if ($sq !== '') {
+    $q = trim($sq);
+
+    $plate  = (string)($tr['plate'] ?? '');
+    $hauler = (string)($tr['hauler'] ?? '');
+    $driver = (string)($tr['driver'] ?? '');
+
+    $plateCompact = str_replace(' ', '', $plate);
+    $qCompact      = str_replace(' ', '', $q);
+
+    $found =
+        stripos($plate, $q) !== false ||
+        stripos($plateCompact, $qCompact) !== false ||
+        stripos($hauler, $q) !== false ||
+        stripos($driver, $q) !== false;
+
+    if (!$found) {
+        continue;
+    }
+} $cnt++; ?>
+      <tr><td>#{{ $cnt }}</td><td>{{ $tr['plate'] }}</td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{{ $tr['driver'] }}</td><td>{{ $tr['n'] }}</td><td>{{ trim((string)($tr['seals'] ?? '')) !== '' ? $tr['seals'] : '-' }}</td>
+       <td class="lt-total-volume">{{ number_format(array_sum(lt_active($tr)), 0, '.', ',') . ' L' }}</td><td>{{ $tr['status'] }}</td>
+       <td class="lt-actions">
+        <a class="lt-btn g"
+   href="{{ $self }}?tab=trucks&show={!! urlencode($tr['key']) !!}">
+    VIEW
+</a>
+       @if ($canManage)
+        <a class="lt-btn"
+   href="{{ $self }}?tab=trucks&edit={!! urlencode($tr['key']) !!}">
+    EDIT
+</a>
+        <form method="post" style="display:inline-block;margin:0;" onsubmit="return confirm('Are you sure you want to delete this truck?');">
+         <input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_delete"><input type="hidden"
+       name="truck_key"
+       value="{{ $tr['key'] }}">
+         <button class="lt-btn r">DELETE</button></form>
+       @endif</td></tr>
+     @endforeach<?php if ($cnt === 0) { echo '<tr><td colspan="10" class="lt-empty"><span role="status">NO TRUCK FOUND</span></td></tr>'; } ?></table></div>
+<script>
+(function () {
+    var f = document.getElementById('ltSearchForm'); if (!f) { return; }
+    var i = document.getElementById('ltSearchQ'), go = document.getElementById('ltSearchGo'), cl = document.getElementById('ltClear'), r = document.getElementById('ltResults');
+    var active = cl.getAttribute('data-active') === '1', label = go.textContent, tm = 0;
+    function ss(k, v) { try { if (v === null) { sessionStorage.removeItem(k); } else { sessionStorage.setItem(k, v); } } catch (e) {} }
+    function sg(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+    function sync() {                                   /* CLEAR is visible while a search term exists */
+        var has = i.value.trim() !== '';
+        if ((has || active) && cl.hidden) { cl.hidden = false; cl.classList.remove('lt-pop'); void cl.offsetWidth; cl.classList.add('lt-pop'); }
+        else if (!has && !active) { cl.hidden = true; }
+    }
+    function reset() { clearTimeout(tm); go.classList.remove('is-loading'); go.disabled = false; go.textContent = label; }
+    i.addEventListener('input', sync);
+    f.addEventListener('submit', function () {          /* normal GET submit (Enter or SEARCH) is untouched; only the button state changes */
+        ss('lt_anim', '1');
+        setTimeout(function () { go.classList.add('is-loading'); go.textContent = 'SEARCHING...'; go.disabled = true; }, 0);
+        tm = setTimeout(reset, 15000);                  /* safety: never stay stuck */
+    });
+    cl.addEventListener('click', function () {
+        i.value = '';
+        if (active) {                                   /* restore the full truck list */
+            ss('lt_anim', '1'); if (r) { r.classList.add('lt-out'); }
+            setTimeout(function () { window.location.href = cl.getAttribute('data-href'); }, 120);
+        } else { sync(); i.focus(); }
+    });
+    window.addEventListener('pageshow', function () { reset(); if (r) { r.classList.remove('lt-out'); } });
+    if (sg('lt_anim') === '1') { ss('lt_anim', null); if (r && !r.classList.contains('lt-rise')) { r.classList.add('lt-rise'); } }
+})();
+</script>
+     @endif
+    @endif
+    </div></div>
+@endsection
