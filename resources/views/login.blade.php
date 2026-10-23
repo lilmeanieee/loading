@@ -236,6 +236,12 @@ body{
   .btn .spin{border-top-color:#fff}
 }
 
+/* ---------- Request-an-account link ---------- */
+.signup{margin:16px 0 0;text-align:center;font-size:14px;color:var(--muted)}
+.signup a{display:inline-block;padding:2px 3px;font-weight:700;color:var(--g-700);text-decoration:underline;text-underline-offset:3px;border-radius:5px;transition:color .2s}
+.signup a:hover{color:var(--g-900)}
+.signup a:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+
 /* ---------- Network status + Forgot link ---------- */
 .status.off{color:#8a4b00;background:#fff4e0;border-color:#e8c98a}
 .status.off svg{fill:#c0392b}
@@ -499,10 +505,10 @@ body.modal-open #loginForm{filter:brightness(.7);pointer-events:none}
   <input type="hidden" name="csrf" value="{{ $csrf }}">
 
   <div class="field">
-    <label for="username">Username</label>
+    <label for="username">Username or Email</label>
     <div class="control">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.2 3.6-7 8-7s8 2.8 8 7"/></svg>
-      <input id="username" name="username" type="text" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus required>
+      <input id="username" name="username" type="text" placeholder="Username or email" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus required>
     </div>
   </div>
 
@@ -528,6 +534,8 @@ body.modal-open #loginForm{filter:brightness(.7);pointer-events:none}
   </label>
 
   <button class="btn" id="loginBtn" type="submit"><span class="spin" aria-hidden="true"></span><span class="lbl">LOGIN</span></button>
+
+  <p class="signup">No account yet? <a href="register">Request an account</a></p>
 
   <div class="notice">
     <div class="row">

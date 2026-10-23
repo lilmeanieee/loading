@@ -59,6 +59,36 @@
 .users-password-wrap input{flex:1;min-width:0}
 .users-form-footer{display:flex;align-items:center;gap:9px;flex-wrap:wrap;border-top:1px solid var(--u-border);margin-top:20px;padding-top:17px}
 .users-form-note{font-size:11px;color:#64748b;margin-left:auto}
+.users-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 18px;border-bottom:1px solid var(--u-border)}
+.users-tab{display:inline-flex;align-items:center;gap:8px;padding:10px 16px;margin-bottom:-1px;border:1px solid transparent;border-bottom:0;border-radius:9px 9px 0 0;font-size:13px;font-weight:700;color:#64748b;text-decoration:none}
+.users-tab:hover{color:#143d24;background:#f4f8f3}
+.users-tab.on{background:#fff;color:#143d24;border-color:var(--u-border);box-shadow:inset 0 3px 0 #1f4d2e}
+.users-tab .auth-badge{margin-left:0}
+.rq-chips{display:flex;gap:8px;flex-wrap:wrap}
+.rq-chip{display:inline-flex;align-items:center;gap:7px;padding:7px 12px;border:1px solid #d5dde8;border-radius:999px;background:#fff;font-size:12px;font-weight:700;color:#475569;text-decoration:none}
+.rq-chip b{font-size:11px;padding:1px 7px;border-radius:999px;background:#eef2f6;color:#334155}
+.rq-chip:hover{background:#f8fafc}
+.rq-chip.on{background:#143d24;border-color:#143d24;color:#fff}
+.rq-chip.on b{background:rgba(255,255,255,.2);color:#fff}
+.users-pending{color:#b45309;background:#fef3c7}
+.users-rejected{color:#be123c;background:#ffe4e6}
+.rq-access{max-width:300px;white-space:normal;line-height:1.4;color:#334155}
+.rq-note{margin-top:5px;font-size:11px;color:#64748b;white-space:normal;max-width:260px;line-height:1.4}
+.rq-ov{position:fixed;inset:0;z-index:9000;display:none;align-items:center;justify-content:center;padding:14px;background:rgba(8,20,12,.55)}
+.rq-ov.open{display:flex}
+.rq-win{width:100%;max-width:560px;max-height:calc(100vh - 28px);overflow-y:auto;background:#fff;border-radius:14px;box-shadow:0 24px 60px -10px rgba(0,0,0,.5)}
+.rq-win-h{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid var(--u-border)}
+.rq-win-h h3{margin:0;font-size:16px}
+.rq-x{border:0;background:none;font-size:22px;line-height:1;cursor:pointer;color:#64748b;padding:2px 6px;border-radius:6px}
+.rq-x:hover{background:#f1f5f9}
+.rq-win-b{padding:16px 18px 18px}
+.rq-sum{display:grid;grid-template-columns:110px minmax(0,1fr);gap:7px 12px;margin:0 0 16px;font-size:13px}
+.rq-sum dt{color:#64748b;font-weight:600}.rq-sum dd{margin:0;color:#172033;overflow-wrap:anywhere}
+.rq-sec{border-top:1px solid var(--u-border);padding-top:14px;margin-top:14px}
+.rq-sec h4{margin:0 0 10px;font-size:13px}
+.rq-sec textarea{width:100%;box-sizing:border-box;border:1px solid #d5dde8;border-radius:8px;padding:10px 12px;font-size:13px;min-height:72px;resize:vertical;font-family:inherit}
+.rq-sec textarea:focus{outline:2px solid #fecdd3;border-color:#fb7185}
+.users-btn-approve{background:#1f4d2e;color:#fff!important}.users-btn-approve:hover{background:#143d24}
 @media(max-width:760px){.users-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.users-panel-body{padding:12px}.users-form-grid{grid-template-columns:1fr}.users-heading h2{font-size:23px}.users-form-note{margin-left:0;width:100%}}
 @media(max-width:400px){.users-stats{gap:8px}.users-stat{padding:12px}.users-stat-value{font-size:22px}}
 </style>
@@ -68,10 +98,16 @@
       <h2>User Management</h2>
       <p class="users-subtitle">Manage accounts, access roles, registered email addresses, and account status.</p>
     </div>
-    @if (!$isNew && !($edit !== '' && isset($users[$edit])))
+    @if (!$isNew && !($edit !== '' && isset($users[$edit])) && $tab !== 'requests')
       <a class="users-btn users-btn-primary" href="users.php?new=1">＋ Add User</a>
     @endif
   </div>
+  @if (!$isNew && !($edit !== '' && isset($users[$edit])))
+  <nav class="users-tabs" aria-label="User management sections">
+    <a class="users-tab{{ $tab === 'accounts' ? ' on' : '' }}" href="users.php"{!! $tab === 'accounts' ? ' aria-current="page"' : '' !!}>Accounts</a>
+    <a class="users-tab{{ $tab === 'requests' ? ' on' : '' }}" href="users.php?tab=requests"{!! $tab === 'requests' ? ' aria-current="page"' : '' !!}>Registration Requests{!! $regCounts['pending'] > 0 ? ' <span class="auth-badge">' . (int)$regCounts['pending'] . '</span>' : '' !!}</a>
+  </nav>
+  @endif
 
   @if ($isNew || ($edit !== '' && isset($users[$edit])))<?php $u = $isNew ? ['username' => '', 'name' => '', 'email' => '', 'role' => 'operator', 'status' => 'ACTIVE'] : $users[$edit]; ?>
   <section class="users-panel">
@@ -137,6 +173,113 @@
       </form>
     </div>
   </section>
+  @elseif ($tab === 'requests')
+  <section class="users-panel">
+    <div class="users-panel-head">
+      <div>
+        <h3>New Registrations</h3>
+        <p class="users-subtitle" style="margin-top:5px">Review people who asked for an account. Approving creates the account with the role you assign; rejecting asks for a reason.</p>
+      </div>
+      <div class="rq-chips">
+        @foreach (['pending' => 'Pending', 'rejected' => 'Rejected', 'approved' => 'Approved', 'unverified' => 'Unverified'] as $fk => $fl)
+          <a class="rq-chip{{ $rf === $fk ? ' on' : '' }}" href="users.php?tab=requests&amp;rf={{ $fk }}">{{ $fl }} <b>{{ (int)$regCounts[$fk] }}</b></a>
+        @endforeach
+        <a class="rq-chip{{ $rf === 'all' ? ' on' : '' }}" href="users.php?tab=requests&amp;rf=all">All</a>
+      </div>
+    </div>
+    <div class="users-table-wrap">
+      <table class="users-table" style="min-width:860px">
+        <thead><tr><th>Requester</th><th>Role / access requested</th><th>Submitted</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>
+        @forelse ($regRows as $r)<?php $rs = (string)$r['status'];
+            $initial = strtoupper(substr(trim((string)$r['full_name']), 0, 1)); ?>
+          <tr>
+            <td><div class="users-user"><div class="users-avatar">{{ $initial ?: 'U' }}</div><div><div class="users-user-name">{{ $r['full_name'] }}</div><div class="users-user-sub">{{ $r['email'] }}</div>@if (!empty($r['requested_username']))<div class="users-user-sub">Requested username: {{ $r['requested_username'] }}</div>@endif</div></div></td>
+            <td><div class="rq-access">{{ $r['requested_access'] }}</div></td>
+            <td style="white-space:nowrap">{{ $r['created_at'] }}</td>
+            <td>
+              @if ($rs === 'PENDING')<span class="users-pill users-pending">AWAITING REVIEW</span><div class="rq-note">Email verified {{ $r['verified_at'] }}</div>
+              @elseif ($rs === 'APPROVED')<span class="users-pill users-active">APPROVED</span><div class="rq-note">{{ '@' . $r['assigned_username'] }} · {{ explode(' — ', (string)($regRoles[$r['assigned_role']] ?? $r['assigned_role']))[0] }}<br>by {{ $r['reviewed_by'] }}, {{ $r['reviewed_at'] }}</div>
+              @elseif ($rs === 'REJECTED')<span class="users-pill users-rejected">REJECTED</span><div class="rq-note">{{ $r['reject_reason'] }}<br>by {{ $r['reviewed_by'] }}, {{ $r['reviewed_at'] }}</div>
+              @else<span class="users-pill users-offline">EMAIL NOT VERIFIED</span>@endif
+            </td>
+            <td><div class="users-actions">
+              @if ($rs === 'PENDING')
+                <button type="button" class="users-btn users-btn-primary js-review" data-id="{{ (int)$r['id'] }}" data-name="{{ $r['full_name'] }}" data-email="{{ $r['email'] }}" data-access="{{ $r['requested_access'] }}" data-submitted="{{ $r['created_at'] }}" data-suggest="{{ $r['suggest'] ?? '' }}">Review</button>
+              @else
+                <form method="post" style="display:inline;margin:0" class="rq-remove" data-name="{{ $r['full_name'] }}">
+                  <input type="hidden" name="csrf" value="{{ app_csrf() }}"><input type="hidden" name="action" value="delete_request"><input type="hidden" name="rid" value="{{ (int)$r['id'] }}"><input type="hidden" name="rf" value="{{ $rf }}">
+                  <button type="submit" class="users-btn users-btn-light">Remove</button>
+                </form>
+              @endif
+            </div></td>
+          </tr>
+        @empty
+          <tr><td colspan="5" style="text-align:center;padding:32px 16px;color:#64748b">No {{ $rf === 'all' ? '' : $rf . ' ' }}registration requests.</td></tr>
+        @endforelse
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="rq-ov" id="rq-ov" aria-hidden="true">
+    <div class="rq-win" role="dialog" aria-modal="true" aria-labelledby="rq-title">
+      <div class="rq-win-h"><div><h3 id="rq-title">Review account request</h3><p class="users-subtitle" style="margin-top:4px">Assign a role to approve, or reject with a reason.</p></div><button type="button" class="rq-x" id="rq-close" aria-label="Close">×</button></div>
+      <div class="rq-win-b">
+        <dl class="rq-sum">
+          <dt>Full name</dt><dd id="rq-name"></dd>
+          <dt>Email</dt><dd id="rq-email"></dd>
+          <dt>Submitted</dt><dd id="rq-submitted"></dd>
+          <dt>Requested access</dt><dd id="rq-access"></dd>
+        </dl>
+        <form method="post" id="rq-approve" autocomplete="off">
+          <input type="hidden" name="csrf" value="{{ app_csrf() }}"><input type="hidden" name="action" value="approve_request"><input type="hidden" name="rid" id="rq-aid" value="">
+          <div class="users-form-grid">
+            <div class="users-field"><label for="rq-role">Assign role <span aria-hidden="true">*</span></label>
+              <select id="rq-role" name="role" required>
+                <option value="">Select a role…</option>
+                @foreach ($regRoles as $rk => $rl)<option value="{{ $rk }}">{{ $rl }}</option>@endforeach
+              </select></div>
+            <div class="users-field"><label for="rq-username">Username <span aria-hidden="true">*</span></label>
+              <input id="rq-username" name="username" maxlength="30" pattern="[A-Za-z0-9_.\-]{3,30}" required>
+              <div class="users-help">The person can sign in with this username or their email.</div></div>
+          </div>
+          <div class="users-form-footer" style="margin-top:14px;padding-top:14px"><button type="submit" class="users-btn users-btn-approve">Approve &amp; Create Account</button></div>
+        </form>
+        <form method="post" id="rq-reject" class="rq-sec">
+          <input type="hidden" name="csrf" value="{{ app_csrf() }}"><input type="hidden" name="action" value="reject_request"><input type="hidden" name="rid" id="rq-rid" value="">
+          <h4>Or reject this request</h4>
+          <div class="users-field"><label for="rq-reason">Reason <span aria-hidden="true">*</span></label><textarea id="rq-reason" name="reason" maxlength="300" placeholder="Shown to the requester, e.g. We could not confirm your employment." required></textarea></div>
+          <div class="users-form-footer" style="margin-top:12px;padding-top:0;border:0"><button type="submit" class="users-btn users-btn-danger">Reject Request</button><button type="button" class="users-btn users-btn-light" id="rq-cancel">Cancel</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
+  <script>
+  (function(){
+    var ov=document.getElementById('rq-ov'); if(!ov) return;
+    var $=function(id){return document.getElementById(id);}, last=null;
+    function open(b){
+      last=b; $('rq-name').textContent=b.dataset.name||''; $('rq-email').textContent=b.dataset.email||'';
+      $('rq-submitted').textContent=b.dataset.submitted||''; $('rq-access').textContent=b.dataset.access||'';
+      $('rq-aid').value=b.dataset.id; $('rq-rid').value=b.dataset.id;
+      $('rq-username').value=b.dataset.suggest||''; $('rq-role').value=''; $('rq-reason').value='';
+      ov.classList.add('open'); ov.setAttribute('aria-hidden','false'); document.body.style.overflow='hidden'; $('rq-role').focus();
+    }
+    function close(){ ov.classList.remove('open'); ov.setAttribute('aria-hidden','true'); document.body.style.overflow=''; if(last) last.focus(); }
+    Array.prototype.forEach.call(document.querySelectorAll('.js-review'),function(b){b.addEventListener('click',function(){open(b);});});
+    $('rq-close').addEventListener('click',close); $('rq-cancel').addEventListener('click',close);
+    ov.addEventListener('mousedown',function(e){ if(e.target===ov) close(); });
+    document.addEventListener('keydown',function(e){ if(e.key==='Escape'&&ov.classList.contains('open')) close(); });
+    $('rq-approve').addEventListener('submit',function(e){
+      var r=$('rq-role'); var t=r.options[r.selectedIndex].text.split(' — ')[0];
+      if(!window.confirm('Approve '+$('rq-name').textContent+' as '+t+'?')) e.preventDefault();
+    });
+    $('rq-reject').addEventListener('submit',function(e){ if(!window.confirm('Reject the request from '+$('rq-name').textContent+'?')) e.preventDefault(); });
+    Array.prototype.forEach.call(document.querySelectorAll('.rq-remove'),function(f){f.addEventListener('submit',function(e){ if(!window.confirm('Remove the request from '+(f.dataset.name||'this person')+'? This cannot be undone.')) e.preventDefault(); });});
+  })();
+  </script>
+
   @else
   <div class="users-stats">
     <div class="users-stat"><div class="users-stat-label">Total Accounts</div><div class="users-stat-value">{!! $totalUsers !!}</div><div class="users-stat-note">All registered users</div></div>

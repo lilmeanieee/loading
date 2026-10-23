@@ -113,6 +113,12 @@ class LoginController extends LegacyController
                 elseif (!empty($_POST['cancel'])) { unset($_SESSION['login_pending']); }
                 else {
                     $users = app_users_load(); $k = strtolower(trim((string)($_POST['username'] ?? '')));
+                    /* Accounts created through "Request an account" can also sign in with their registered email (only when it identifies exactly one account). */
+                    if ($k !== '' && strpos($k, '@') !== false && !isset($users[$k])) {
+                        $byEmail = [];
+                        foreach ($users as $uk => $uu) { if (strtolower((string)($uu['email'] ?? '')) === $k) { $byEmail[] = $uk; } }
+                        if (count($byEmail) === 1) { $k = $byEmail[0]; }
+                    }
                     $u = $users[$k] ?? null;
                     $cd = sec_is_throttled('login', $k . '|' . sec_ip());
                     if ($cd > 0) { $err = 'Too many attempts. Please wait before trying again.'; }

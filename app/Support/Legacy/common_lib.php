@@ -80,8 +80,8 @@ function app_is_monitoring_officer(): bool { return ($_SESSION['role'] ?? '') ==
 function app_is_fuel_operations_analyst(): bool { return ($_SESSION['role'] ?? '') === 'fuel_operations_analyst'; }
 function app_is_readonly_monitor(): bool { return app_is_monitoring_officer() || app_is_fuel_operations_analyst(); }
 /* Staff and monitoring roles are restricted to an explicit allowlist on the server. */
-const APP_MONITORING_PAGES = ['dashboard.php', 'history.php', 'messages.php', 'account.php', 'logout.php', 'reauth.php', 'fuel_tank_loading_planner.php'];
-const APP_ANALYST_PAGES = ['dashboard.php', 'history.php', 'messages.php', 'account.php', 'logout.php', 'reauth.php', 'fuel_tank_loading_planner.php'];
+const APP_MONITORING_PAGES = ['dashboard.php', 'history.php', 'messages.php', 'account.php', 'logout.php', 'reauth.php', 'fuel_tank_loading_planner.php', 'scada.php'];
+const APP_ANALYST_PAGES = ['dashboard.php', 'history.php', 'messages.php', 'account.php', 'logout.php', 'reauth.php', 'fuel_tank_loading_planner.php', 'scada.php'];
 /* Staff may open ONLY these scripts (Authority to Withdraw, Change Password, Logout). Everything else is refused server-side. */
 const APP_STAFF_PAGES = [
     'dashboard.php',
@@ -168,9 +168,10 @@ function pf_layout_data(string $title, string $active = ''): array {
     $pfDb = null;
     /* Sidebar navigation, grouped. Visibility rules are unchanged: staff are confined to the Authority module
        (enforced server-side in app_require_login), only admins see the admin links. */
-    $pend = 0;
+    $pend = 0; $regPend = 0;
     if (app_is_admin()) {
         try { require_once __DIR__ . '/authority_lib.php'; $pend = auth_pending_count(); } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $pend = 0; }
+        try { require_once __DIR__ . '/registration_lib.php'; $regPend = reg_pending_count(); } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $regPend = 0; }
     }
     /* Count only messages that are still sent, unread, and visible to this account. */
     $pfUnreadMessages = 0;
@@ -191,20 +192,20 @@ function pf_layout_data(string $title, string $active = ''): array {
     } elseif (app_is_monitoring_officer()) {
         $navGroups = [
             'Workspace'  => [['dashboard', 'dashboard.php', 'Dashboard']],
-            'Operations' => [['planner', 'fuel_tank_loading_planner.php', 'Fuel Tank Loading'], ['history', 'history.php', 'History']],
+            'Operations' => [['planner', 'fuel_tank_loading_planner.php', 'Fuel Tank Loading'], ['scada', 'scada.php', 'SCADA Monitoring'], ['history', 'history.php', 'History']],
             'Account'    => [['account', 'account.php', 'Change Password'], ['messages', 'messages.php', 'Messages']],
         ];
     } elseif (app_is_fuel_operations_analyst()) {
         $navGroups = [
             'Workspace'  => [['dashboard', 'dashboard.php', 'Dashboard']],
-            'Operations' => [['planner', 'fuel_tank_loading_planner.php', 'Fuel Tank Loading'], ['history', 'history.php', 'History']],
+            'Operations' => [['planner', 'fuel_tank_loading_planner.php', 'Fuel Tank Loading'], ['scada', 'scada.php', 'SCADA Monitoring'], ['history', 'history.php', 'History']],
             'Account'    => [['account', 'account.php', 'Change Password'], ['messages', 'messages.php', 'Messages']],
         ];
     } elseif (app_is_admin()) {
         $navGroups = [
             'Workspace'      => [['dashboard', 'dashboard.php', 'Dashboard'], ['ticket', 'loading_ticket.php', 'Loading Ticket']],
-            'Operations'     => [['planner', 'fuel_tank_loading_planner.php', 'Fuel Tank Loading'], ['history', 'history.php', 'History'], ['authority_admin', 'authority_requests.php', 'Authority to Load', $pend]],
-            'Administration' => [['users', 'users.php', 'Users'], ['audit', 'audit_log.php', 'Audit Log'], ['account', 'account.php', 'Change Password'], ['messages', 'messages.php', 'Messages']],
+            'Operations'     => [['planner', 'fuel_tank_loading_planner.php', 'Fuel Tank Loading'], ['scada', 'scada.php', 'SCADA Monitoring'], ['history', 'history.php', 'History'], ['authority_admin', 'authority_requests.php', 'Authority to Load', $pend]],
+            'Administration' => [['users', 'users.php', 'Users', $regPend], ['audit', 'audit_log.php', 'Audit Log'], ['account', 'account.php', 'Change Password'], ['messages', 'messages.php', 'Messages']],
         ];
     } else {
         $navGroups = [
@@ -218,6 +219,7 @@ function pf_layout_data(string $title, string $active = ''): array {
         'ticket'    => '<path d="M3 9a2 2 0 0 0 0 6v3a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-3a2 2 0 0 1 0-6V6a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1z"/><path d="M14 5v14" stroke-dasharray="2 2.5"/>',
         'planner'   => '<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
         'history'   => '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+        'scada'     => '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M7 12l3-3 3 2 4-4"/><path d="M8 20h8M12 16v4"/>',
         'authority' => '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="m9 14 2 2 4-4"/>',
         'users'     => '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/><path d="M18 14.6a6.5 6.5 0 0 1 3.5 5.4"/>',
         'audit'     => '<path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>',

@@ -187,7 +187,7 @@ body.pf-nav-lock{overflow:hidden}
 <div class="side-grp" role="group" aria-label="{{ $gName }}"><div class="side-h"><span>{{ $gName }}</span></div>
 @foreach ($gItems as $l)
 <?php $on = ($l[0] === $pfActive); ?>
-<a class="side-link{{ $on ? ' on' : '' }}" href="{{ $l[1] }}"{!! $on ? ' aria-current="page"' : '' !!}>{!! $pfSvg($l[0]) !!}<span class="side-label">{{ $l[2] }}</span>{!! ($l[0] === 'authority_admin' ? '<span class="auth-badge" id="authBadge"' . ((int)$l[3] > 0 ? '' : ' style="display:none"') . '>' . (int)$l[3] . '</span>' : '') . ($l[0] === 'messages' ? '<span class="auth-badge" id="pfSidebarMessageBadge"' . ($pfUnreadMessages > 0 ? '' : ' style="display:none"') . '>' . ($pfUnreadMessages > 99 ? '99+' : $pfUnreadMessages) . '</span>' : '') !!}</a>
+<a class="side-link{{ $on ? ' on' : '' }}" href="{{ $l[1] }}"{!! $on ? ' aria-current="page"' : '' !!}>{!! $pfSvg($l[0]) !!}<span class="side-label">{{ $l[2] }}</span>{!! ($l[0] === 'authority_admin' ? '<span class="auth-badge" id="authBadge"' . ((int)$l[3] > 0 ? '' : ' style="display:none"') . '>' . (int)$l[3] . '</span>' : '') . ($l[0] === 'users' && (int)($l[3] ?? 0) > 0 ? '<span class="auth-badge" id="regBadge">' . (int)$l[3] . '</span>' : '') . ($l[0] === 'messages' ? '<span class="auth-badge" id="pfSidebarMessageBadge"' . ($pfUnreadMessages > 0 ? '' : ' style="display:none"') . '>' . ($pfUnreadMessages > 99 ? '99+' : $pfUnreadMessages) . '</span>' : '') !!}</a>
 @endforeach
 </div>
 @endforeach

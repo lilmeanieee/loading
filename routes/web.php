@@ -19,6 +19,8 @@ use App\Http\Controllers\UserPresenceController;
 use App\Http\Controllers\LiveStatusController;
 use App\Http\Controllers\AuthorityFileController;
 use App\Http\Controllers\LoadingTicketController;
+use App\Http\Controllers\ScadaController;
+use App\Http\Controllers\RegisterController;
 
 /*
  | PA FUEL 118 routes (migrated from the standalone .php files).
@@ -52,4 +54,6 @@ Route::withoutMiddleware([$noForgery])->group(function () {
     Route::match(['GET', 'POST'], '/live_status.php', [LiveStatusController::class, 'index'])->name('live.status')->block(10, 10);
     Route::match(['GET', 'POST'], '/authority_file.php', [AuthorityFileController::class, 'index'])->name('authority.file')->block(10, 10);
     Route::match(['GET', 'POST'], '/loading_ticket.php', [LoadingTicketController::class, 'index'])->name('loading.ticket')->block(10, 10);
+    Route::match(['GET', 'POST'], '/scada.php', [ScadaController::class, 'index'])->name('scada')->block(10, 10);
+    Route::match(['GET', 'POST'], '/register', [RegisterController::class, 'index'])->name('register')->block(10, 10);
 });
