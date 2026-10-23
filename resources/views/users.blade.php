@@ -174,7 +174,7 @@
               <div class="users-user">
                 <div class="users-avatar">{{ $initial ?: 'U' }}</div>
                 <div><div class="users-user-name">{{ $u['name'] ?: $u['username'] }}{!! $isSelf ? ' <span style="font-size:10px;color:#64748b;font-weight:600">(You)</span>' : '' !!}</div>
-                  <div class="users-user-sub">@{{ $u['username'] }}</div>
+                  <div class="users-user-sub">{{ '@' . $u['username'] }}</div>
                 </div>
               </div>
             </td>

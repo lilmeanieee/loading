@@ -37,7 +37,7 @@ function auth_today(): string { return (new DateTime('now', new DateTimeZone(AUT
 /* ---------- storage ---------- */
 function auth_locked(callable $fn) { return $fn(); }
 /* Laravel migration: rows whose data_json lacks id/status/created_at get them from the table columns (request_id, status, request_date). */
-function auth_load(): array { $o=[]; foreach(pafuel_db()->query("SELECT request_id,status,request_date,data_json FROM authority_requests ORDER BY id") as $r){$x=json_decode((string)$r['data_json'],true);if(!is_array($x))continue;$x += array_filter(['id'=>$r['request_id'],'status'=>$r['status'],'created_at'=>$r['request_date']], fn($v)=>$v!==null&&$v!=='');$o[]=$x;} return $o; }
+function auth_load(): array { $o=[]; foreach(pafuel_db()->query("SELECT request_id,status,request_date,data_json FROM authority_requests ORDER BY id") as $r){$x=json_decode((string)$r['data_json'],true);if(!is_array($x)||(isset($x['items'])&&is_array($x['items'])))continue;$x += array_filter(['id'=>$r['request_id'],'status'=>$r['status'],'created_at'=>$r['request_date']], fn($v)=>$v!==null&&$v!=='');$o[]=$x;} return $o; }
 function auth_save(array $items): void { $db=pafuel_db();$db->beginTransaction();try{$db->exec('DELETE FROM authority_requests');$st=$db->prepare("INSERT INTO authority_requests(request_id,status,request_date,data_json,source_hash) VALUES(?,?,?,?,?)");foreach($items as $it){$j=json_encode($it,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);$st->execute([$it['id']??null,$it['status']??null,$it['created_at']??($it['date']??null),$j,hash('sha256',$j)]);} $db->commit();}catch(Throwable $e){ if ($e instanceof \PfExit) { throw $e; }if($db->inTransaction())$db->rollBack();throw $e;}}
 function auth_find(array $items, string $id): ?array {
     foreach ($items as $it) { if (($it['id'] ?? '') === $id) { return $it; } }
@@ -56,7 +56,7 @@ function auth_next_control(array $items, ?string $year = null): string {
     }
     return $year . '-' . str_pad((string)($max + 1), 3, '0', STR_PAD_LEFT);
 }
-function auth_status_class(string $s): string { return $s === 'Approved' ? 'ok' : ($s === 'Declined' ? 'err' : 'pend'); }
+function auth_status_class(?string $s): string { return $s === 'Approved' ? 'ok' : ($s === 'Declined' ? 'err' : 'pend'); }
 function auth_fmt_dt(?string $iso): string {
     if (!$iso) { return ''; }
     try { return (new DateTime($iso))->setTimezone(new DateTimeZone(AUTH_TZ))->format('M d, Y h:i A'); } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } return ''; }
