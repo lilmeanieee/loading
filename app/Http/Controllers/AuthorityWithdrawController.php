@@ -77,6 +77,7 @@ class AuthorityWithdrawController extends LegacyController
                                 if (!in_array((string)($it['status'] ?? ''), ['Pending Review','Declined'], true)) throw new RuntimeException('This request has already been approved and cannot be edited.');
                                 $meta = $it;
                                 foreach ($d as $k => $v) $it[$k] = $v;
+                                foreach (['attention','address','to','thru','authorized_person'] as $rk) { if (($d[$rk] ?? '') === '') { $it[$rk] = (string)($meta[$rk] ?? ''); } }   /* removed from the form: keep what an older request already has */
                                 $it['documents'] = array_merge((array)($meta['documents'] ?? []), $newDocs);
                                 $it['id'] = $meta['id']; $it['staff_user'] = $meta['staff_user']; $it['staff_name'] = $meta['staff_name'];
                                 $it['created_at'] = $meta['created_at']; $it['status'] = 'Pending Review';
@@ -108,18 +109,18 @@ class AuthorityWithdrawController extends LegacyController
                 try {
                     $control = auth_locked(function () use ($d, $stored, $me) {
                         $items = auth_load();
-                        if (auth_control_exists($items, $d['control_no'])) { throw new RuntimeException('DUP'); }
+                        $dupCtl = auth_dup_control($items, $d); if ($dupCtl !== null) { throw new RuntimeException('DUP:' . $dupCtl); }
                         $d['id'] = bin2hex(random_bytes(8)); $d['staff_user'] = $me;
                         $d['staff_name'] = (string)$_SESSION['name']; $d['created_at'] = auth_now();
                         $d['documents'] = $stored; $d['status'] = 'Pending Review';
                         $d['reviewed_by'] = ''; $d['reviewed_by_name'] = ''; $d['approved_at'] = ''; $d['declined_at'] = ''; $d['decline_reason'] = '';
                         $d['loading_ticket_no'] = 0; $d['loading_ticket_created_at'] = '';
-                        $items[] = $d; auth_save($items); return $d['control_no'];
+                        $items[] = $d; auth_save($items); return implode(', ', array_column($d['companies'], 'control_no'));
                     });
                 } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; }
                     foreach ($stored as $s) { @unlink(AUTH_UPLOAD_DIR . '/' . $s['stored']); }
                     $_SESSION['auth_old'] = $_POST;
-                    app_flash($e->getMessage() === 'DUP' ? 'Control No. ' . $d['control_no'] . ' already exists. Please enter a different Control No.' : 'Could not save the request. Please try again.', 'err');
+                    app_flash(strpos($e->getMessage(), 'DUP:') === 0 ? 'Control No. ' . substr($e->getMessage(), 4) . ' already exists. Please enter a different Control No.' : 'Could not save the request. Please try again.', 'err');
                     app_go('authority_withdraw.php?new=1');
                 }
                 unset($_SESSION['auth_old']);

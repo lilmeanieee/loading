@@ -1,7 +1,7 @@
 @extends('layouts.app')
 @section('content')
 {!! $pfPre ?? '' !!}
-<div id="scadaHost"></div>
+<div id="scadaHost" data-demo="{{ config('scada.demo') ? 1 : 0 }}" data-url="{{ url('/scada_data.php') }}"></div>
 @verbatim
 <template id="scadaTpl"><style>
 :host{display:block;--bg:#f3f6f4;--ink:#14231b;--muted:#5d6b63;--line:#dde3df;--green:#1f4d2e;--ok:#166534;--ok-bg:#e8f5ec;--ok-bd:#b7dfc3;--warn:#8a5a00;--warn-bg:#fff4d6;--warn-bd:#f0d58a;--bad:#a61b1b;--bad-bg:#fde8e8;--bad-bd:#f2b8b8;--neu:#4b5563;--neu-bg:#eef0ee;--neu-bd:#d5dbd6;
@@ -123,7 +123,7 @@ table .st{border-radius:6px;min-width:84px;justify-content:center;border-color:t
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
 </style>
 <div class="sc"><div class="wrap">
-  <div class="demo"><b>Demo / Simulated</b><span>No API is connected yet. Every reading on this page is simulated. The numbers follow the WinCC screens you shared, but they are illustrative, not confirmed live measurements.</span></div>
+  <div class="demo" id="demoBanner"><b>Demo / Simulated</b><span>No API is connected yet. Every reading on this page is simulated. The numbers follow the WinCC screens you shared, but they are illustrative, not confirmed live measurements.</span></div>
   <section class="card head"><div><h1>SCADA Monitoring</h1><div class="meta" id="meta"></div></div><div class="right"><button class="btn sm" data-a="refresh" id="rbtn"></button></div></section>
   <div class="tabs" role="tablist" aria-label="Sections" id="tabs"></div>
   <div id="view"></div>
@@ -132,6 +132,8 @@ table .st{border-radius:6px;min-width:84px;justify-content:center;border-color:t
 (function(){
 const host=document.getElementById('scadaHost');const root=host.attachShadow({mode:'open'});root.appendChild(document.getElementById('scadaTpl').content.cloneNode(true));
 const $=s=>root.querySelector(s);
+const DEMO=host.dataset.demo==='1',FEED_URL=host.dataset.url;
+if(!DEMO){const b=$('#demoBanner');if(b)b.remove()}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pad=n=>String(n).padStart(2,'0');
 const fmtN=n=>Math.round(n).toLocaleString('en-US');
@@ -142,11 +144,11 @@ const SYNC=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wi
 let toastT;const toast=m=>{const e=$('#toast');e.innerHTML=`<div class="toast">${esc(m)}</div>`;clearTimeout(toastT);toastT=setTimeout(()=>e.innerHTML='',3000)};
 
 /* ---------- simulated SCADA data (swap for the WinCC API later) ---------- */
-const T0=Date.now(),STALE_MS=10*60e3,SYNC_MS=30e3;
+const T0=Date.now();let STALE_MS=10*60e3,SYNC_MS=DEMO?30e3:15e3;
 const PCOL={Gasoline:'#16a34a',Diesel:'#ca8a04',Ethanol:'#2563eb',CME:'#92400e'};
 const PRODUCTS=['Gasoline','Diesel','Ethanol','CME'];
 const mk=(id,no,area,product,cap,maxH,level,temp,o={})=>({id,no,area,product,cap,maxH,level,temp,q:'valid',stale:false,upd:T0-(3+Math.random()*20)*1000,...o});
-const TANKS=[
+const DEMO_TANKS=[
  mk('GDT-1',20,1,'Gasoline',2e6,17.536,9.339,29.48),
  mk('GDT-2',21,1,'Gasoline',2e6,17.536,5.345,29.7),
  mk('GMT-1',19,1,'Gasoline',10e6,18,13.344,29.3),
@@ -157,11 +159,12 @@ const TANKS=[
  mk('EDT-1',23,2,'Ethanol',120000,9,5.264,28.7),
  mk('EMT-1',22,2,'Ethanol',1e6,14,9.947,27.7)
 ];
+let TANKS=DEMO?DEMO_TANKS:[];
 const capLab=c=>c>=1e6?(c/1e6)+'M':(c/1e3)+'KL';
 const volOf=(t,l)=>Math.round(l*t.cap*1.25/t.maxH);
-const INT={sim:true,conn:'Connected',fail:false,lastOk:T0-12e3,lastTry:T0-12e3,busy:false,err:'',log:[{t:T0-12e3,ok:true,n:7,m:'Readings retrieved'},{t:T0-42e3,ok:true,n:7,m:'Readings retrieved'}]};
+const INT={sim:true,conn:DEMO?'Connected':'Awaiting data',fail:false,lastOk:DEMO?T0-12e3:null,lastTry:T0-12e3,busy:false,err:'',log:DEMO?[{t:T0-12e3,ok:true,n:7,m:'Readings retrieved'},{t:T0-42e3,ok:true,n:7,m:'Readings retrieved'}]:[]};
 let nextAt=T0+SYNC_MS-12e3;
-const lim=t=>({hh:t.maxH*.944,h:t.maxH*.8889,l:t.maxH*.0251,ll:t.maxH*.01734});
+const lim=t=>{const d={hh:t.maxH*.944,h:t.maxH*.8889,l:t.maxH*.0251,ll:t.maxH*.01734};return t.lim?{...d,...t.lim}:d};
 const R=t=>INT.sim?t:{...t,level:null,temp:null,upd:null};
 function dstat(t){if(!INT.sim||t.level==null)return 'nodata';if(t.q!=='valid')return 'fault';if(t.stale||!t.upd||Date.now()-t.upd>STALE_MS)return 'stale';return 'current'}
 function cond(t){if(dstat(t)!=='current')return 'unknown';const L=lim(t);if(t.level>=L.hh||t.level<=L.ll)return 'critical';if(t.level>=L.h)return 'high';if(t.level<=L.l)return 'low';return 'normal'}
@@ -169,9 +172,9 @@ const CL={normal:['ok','Normal'],low:['warn','Low'],high:['warn','High'],critica
 const DL={current:['ok','Current'],stale:['warn','Stale'],nodata:['','No Data'],fault:['bad','Fault']};
 const chip=(k,x)=>`<span class="st ${k}">${esc(x)}</span>`;
 const cChip=t=>chip(...CL[cond(t)]),dChip=t=>chip(...DL[dstat(t)]);
-const vol=t=>t.level==null?null:volOf(t,t.level);
+const vol=t=>t.level==null?null:(t.vol!=null?t.vol:volOf(t,t.level));
 const util=t=>t.level==null?null:Math.min(100,vol(t)/t.cap*100);
-const mA=t=>4+16*t.level/t.maxH+0.016;
+const mA=t=>t.ma!=null?t.ma:4+16*t.level/t.maxH+0.016;
 const tk=id=>TANKS.find(t=>t.id===id);
 function sync(){
   const now=Date.now();INT.lastTry=now;nextAt=now+SYNC_MS;
@@ -181,6 +184,27 @@ function sync(){
   INT.log=INT.log.slice(0,8);
 }
 const nReport=()=>TANKS.filter(t=>dstat(t)==='current').length;
+
+/* ---------- live feed from this website (filled by WinCC through /api/scada/readings) ---------- */
+function applyFeed(d){
+  const now=Date.now();
+  STALE_MS=(d.stale_minutes||10)*60e3;SYNC_MS=(d.poll_seconds||15)*1e3;
+  TANKS=d.tanks.map(t=>({id:t.id,no:t.no,area:t.area,product:t.product,cap:t.cap,maxH:t.maxH,level:t.level,temp:t.temp,vol:t.vol,ma:t.ma,lim:t.lim,q:t.q||'valid',stale:false,upd:t.age_s==null?null:now-t.age_s*1000}));
+  INT.conn=d.integration.state;INT.err=d.integration.error||'';INT.lastOk=d.integration.last_ok_age_s==null?null:now-d.integration.last_ok_age_s*1000;
+  INT.log=(d.log||[]).map(l=>({t:now-l.age_s*1000,ok:l.ok,n:l.n,m:l.m}));
+}
+async function liveSync(){
+  INT.lastTry=Date.now();nextAt=Date.now()+SYNC_MS;
+  try{
+    const r=await fetch(FEED_URL,{headers:{'Accept':'application/json'},credentials:'same-origin',cache:'no-store'});
+    if(r.redirected||!(r.headers.get('content-type')||'').includes('json')){location.reload();return false}
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    applyFeed(await r.json());return true;
+  }catch(e){
+    INT.conn='Disconnected';INT.err='Could not load the latest readings from this website ('+(e&&e.message?e.message:'network error')+'). The last readings are kept and will turn stale.';
+    return false;
+  }
+}
 
 /* ---------- graphic tank ---------- */
 let gid=0;
@@ -208,6 +232,7 @@ function unit(t){
   <div>${cChip(t)} ${d!=='current'?dChip(t):''}</div><div class="go">Click for details</div></div></button>`;
 }
 function vGraph(){
+  if(!TANKS.length)return '<div class="mimic"><div class="empty">No tanks are set up yet. Run: php artisan db:seed --class=ScadaTankSeeder</div></div>';
   const cc=k=>TANKS.filter(t=>cond(t)===k).length,dc=k=>TANKS.filter(t=>dstat(t)===k).length;
   const area=n=>`<div class="area">TANK AREA ${n}</div><div class="row n${TANKS.filter(t=>t.area===n).length}">${TANKS.filter(t=>t.area===n).map(unit).join('')}</div>`;
   return `<div class="sum" aria-label="Summary">${['normal','low','high','critical','unknown'].map(k=>`<div class="${CL[k][0]}"><b>${cc(k)}</b>${CL[k][1]}</div>`).join('')}<div class="sep"></div>${['current','stale','nodata','fault'].map(k=>`<div class="${DL[k][0]}"><b>${dc(k)}</b>${DL[k][1]}</div>`).join('')}</div>
@@ -235,24 +260,24 @@ function vTanks(){
 /* ---------- integration ---------- */
 function vInt(){
   const rep=nReport(),bad=TANKS.length-rep;
-  const dq=!INT.sim?['No data','No readings in demo mode']:INT.conn!=='Connected'?['Stale','Readings are out of date']:bad?['Partial',bad+' of '+TANKS.length+' not current']:['Good','All readings current'];
+  const dq=!INT.sim?['No data','No readings in demo mode']:INT.conn==='Awaiting data'?['No data','Waiting for the first readings']:INT.conn!=='Connected'?['Stale','Readings are out of date']:bad?['Partial',bad+' of '+TANKS.length+' not current']:['Good','All readings current'];
   const tile=(l,v,s)=>`<div class="tile"><span class="lab">${l}</span><b>${v}</b><span class="sub">${s}</span></div>`;
   const api=!INT.sim?'Unavailable':INT.conn;
   return `<div class="tiles">
-  ${tile('Integration mode','Demo / Simulated','Laravel API not connected yet')}
-  ${tile('API connection',chip(!INT.sim?'warn':INT.conn==='Connected'?'ok':'bad',api),!INT.sim?'No authorized API yet':INT.conn==='Connected'?'Simulated feed is responding':'No response from the data service')}
+  ${tile('Integration mode',DEMO?'Demo / Simulated':'Live (API push)',DEMO?'Laravel API not connected yet':'WinCC sends readings to this website')}
+  ${tile('API connection',chip(!INT.sim?'warn':INT.conn==='Connected'?'ok':INT.conn==='Awaiting data'?'warn':'bad',api),!INT.sim?'No authorized API yet':INT.conn==='Connected'?(DEMO?'Simulated feed is responding':'Receiving readings from SCADA'):INT.conn==='Awaiting data'?'No readings received yet':'No readings received recently')}
   ${tile('Last successful sync',INT.sim?fmtDT(INT.lastOk):'Never',INT.sim?'<span data-since="'+INT.lastOk+'">'+ago(INT.lastOk)+'</span>':'No successful sync yet')}
-  ${tile('Last reading timestamp',INT.sim?fmtT(Math.max(...TANKS.map(t=>t.upd||0))):'-','Newest tank reading')}
+  ${tile('Last reading timestamp',INT.sim?fmtT(Math.max(0,...TANKS.map(t=>t.upd||0))):'-','Newest tank reading')}
   ${tile('Tanks reporting',rep+' of '+TANKS.length,'Tanks with current, valid readings')}
   ${tile('Data quality',dq[0],dq[1])}
   ${tile('Refresh interval',SYNC_MS/1000+' seconds','Automatic, read-only')}
   ${tile('Last error',INT.err?'Sync failed':'None',INT.err?esc(INT.err):'No errors reported')}</div>
-  <div class="grid2"><section class="card"><div class="card-h"><h2>Recent synchronization log</h2></div><div class="scroll"><table><thead><tr><th>Date and time</th><th>Status</th><th>Message</th></tr></thead><tbody>${INT.log.map(l=>`<tr><td class="num">${fmtDT(l.t)}</td><td>${chip(l.ok?'ok':'bad',l.ok?'Success':'Failed')}</td><td style="white-space:normal">${l.ok?'Retrieved '+l.n+' tank readings'+(l.m.includes('restored')?' (communication restored)':''):esc(l.m)+'. Last readings kept and marked stale.'}</td></tr>`).join('')}</tbody></table></div></section>
+  <div class="grid2"><section class="card"><div class="card-h"><h2>Recent synchronization log</h2></div><div class="scroll"><table><thead><tr><th>Date and time</th><th>Status</th><th>Message</th></tr></thead><tbody>${INT.log.map(l=>`<tr><td class="num">${fmtDT(l.t)}</td><td>${chip(l.ok?'ok':'bad',l.ok?'Success':'Failed')}</td><td style="white-space:normal">${l.ok?(DEMO||l.m==='Readings received'||l.m.includes('restored')?'Retrieved '+l.n+' tank readings'+(l.m.includes('restored')?' (communication restored)':''):esc(l.m)):esc(l.m)+(DEMO?'. Last readings kept and marked stale.':'')}</td></tr>`).join('')}</tbody></table></div></section>
   <div class="stack"><section class="card"><div class="card-h"><h2>Actions</h2></div><div class="card-b stack"><button class="btn" data-a="refresh" ${INT.busy?'disabled':''}>${SYNC}${INT.busy?'Syncing...':'Refresh readings'}</button><div class="small muted">Requests the latest readings. It never sends a command to WinCC equipment.</div></div></section>
-  <section class="card"><div class="card-h"><h2>Demo scenarios</h2></div><div class="card-b stack"><div class="small muted">These act on the simulated feed so each state can be reviewed. They do not exist in Live mode.</div>
+  ${!DEMO?'':`<section class="card"><div class="card-h"><h2>Demo scenarios</h2></div><div class="card-b stack"><div class="small muted">These act on the simulated feed so each state can be reviewed. They do not exist in Live mode.</div>
   <div class="seg" role="group" aria-label="Data source preview"><button data-a="setsim" data-v="1" aria-pressed="${INT.sim}">Simulated readings</button><button data-a="setsim" data-v="0" aria-pressed="${!INT.sim}">Not connected</button></div>
   <div><button class="btn g sm" data-a="fail" ${INT.sim?'':'disabled'}>${INT.fail?'Restore connection':'Simulate connection failure'}</button></div>
-  <div><button class="btn g sm" data-a="lowgdt2" ${INT.sim?'':'disabled'}>${tk('GDT-2').level<1?'Restore GDT-2 level':'Simulate low level on GDT-2'}</button></div></div></section></div></div>`;
+  <div><button class="btn g sm" data-a="lowgdt2" ${INT.sim?'':'disabled'}>${tk('GDT-2').level<1?'Restore GDT-2 level':'Simulate low level on GDT-2'}</button></div></div></section>`}</div></div>`;
 }
 
 /* ---------- WinCC-style popup ---------- */
@@ -265,7 +290,7 @@ function popup(t){
   const alarm=(lab,on,th,warnOnly)=>`<div class="al ${ok&&on?'on':''} ${warnOnly?'w':''}"><i></i><span><b>${lab}</b><small>${th}</small></span><em>${!ok?'N/A':on?'ACTIVE':'Normal'}</em></div>`;
   const lv=[['HH Level Alarm',ok&&r.level>=L.hh,'at or above '+L.hh.toFixed(3)+' m',0],['H Level Alarm',ok&&r.level>=L.h&&r.level<L.hh,'at or above '+L.h.toFixed(3)+' m',1],['L Level Alarm',ok&&r.level<=L.l&&r.level>L.ll,'at or below '+L.l.toFixed(3)+' m',1],['LL Level Alarm',ok&&r.level<=L.ll,'at or below '+L.ll.toFixed(3)+' m',0]];
   const tp=[['HH Temp Alarm',ok&&avg>=TL.hh,'at or above '+TL.hh.toFixed(1)+' °C',0],['H Temp Alarm',ok&&avg>=TL.h&&avg<TL.hh,'at or above '+TL.h.toFixed(1)+' °C',1],['L Temp Alarm',ok&&avg<=TL.l&&avg>TL.ll,'at or below '+TL.l.toFixed(1)+' °C',1],['LL Temp Alarm',ok&&avg<=TL.ll,'at or below '+TL.ll.toFixed(1)+' °C',0]];
-  return `<div class="ov" data-a="bg"><div class="win" role="dialog" aria-modal="true" aria-labelledby="wt"><div class="wt"><b id="wt">${t.id}</b>${chip('warn','Demo / Simulated')}<button class="wx" data-a="close" aria-label="Close" id="wx">×</button></div>
+  return `<div class="ov" data-a="bg"><div class="win" role="dialog" aria-modal="true" aria-labelledby="wt"><div class="wt"><b id="wt">${t.id}</b>${DEMO?chip('warn','Demo / Simulated'):''}<button class="wx" data-a="close" aria-label="Close" id="wx">×</button></div>
   <div class="wh"><h2>${t.id}</h2><span class="sub">Tank #${t.no} · ${t.product}</span><div class="chips">${cChip(t)}${dChip(t)}</div></div>
   ${warn?`<div class="wcal ${warn[0]}">${esc(warn[1])}</div>`:''}
   <div class="wg">
@@ -273,10 +298,10 @@ function popup(t){
     <div><div class="kvr"><span>Level (m)</span>${vb(ok?r.level.toFixed(3):'')}</div><div class="kvr"><span>Current volume (L)</span>${vb(ok?fmtN(vol(r)):'')}</div><div class="kvr"><span>Average temp (°C)</span>${vb(ok?avg.toFixed(2):'')}</div><div class="kvr"><span>Utilization</span><b>${u==null?'<span class="muted">N/A</span>':u.toFixed(1)+' %'}</b></div><div class="kvr"><span>Last reading</span><b>${ok&&r.upd?fmtT(r.upd):'No reading'}</b></div></div></div></section>
    <div style="display:flex;flex-direction:column;gap:12px;min-width:0">
     <section class="pn"><h3>Tank identification</h3><div class="kvr"><span>SCADA ID</span><b class="mono">${t.id}</b></div><div class="kvr"><span>Tank number</span><b>#${t.no}</b></div><div class="kvr"><span>Product</span><b><span class="pdot" style="--c:${PCOL[t.product]}"></span>${t.product}</b></div><div class="kvr"><span>Maximum capacity</span><b>${fmtN(t.cap)} L</b></div></section>
-    <section class="pn"><h3>Parameter</h3><div class="kvr"><span>Currentr (mA)</span><span class="vb ${ok?'':'na'}">${ok?mA(r).toFixed(3):'---'}</span></div><div class="kvr"><span>Current Corr (mA)</span><span class="vb ${ok?'':'na'}">${ok?'-0.016':'---'}</span></div><div class="kvr"><span>Level Max (m)</span><span class="vb">${t.maxH.toFixed(3)}</span></div></section>
+    <section class="pn"><h3>Parameter</h3><div class="kvr"><span>Currentr (mA)</span><span class="vb ${ok&&(DEMO||r.ma!=null)?'':'na'}">${ok&&(DEMO||r.ma!=null)?mA(r).toFixed(3):'---'}</span></div><div class="kvr"><span>Current Corr (mA)</span><span class="vb ${ok&&DEMO?'':'na'}">${ok&&DEMO?'-0.016':'---'}</span></div><div class="kvr"><span>Level Max (m)</span><span class="vb">${t.maxH.toFixed(3)}</span></div></section>
    </div></div>
-  <section class="pn full"><h3>Alarm information</h3><div class="alg"><div><h4>Level alarms</h4>${lv.map(x=>alarm(x[0],x[1],x[2],x[3])).join('')}</div><div><h4>Temperature alarms</h4>${tp.map(x=>alarm(x[0],x[1],x[2],x[3])).join('')}</div></div><div class="small muted">Alarm limits are examples. The real limits come from WinCC and can differ between tanks.</div></section>
-  <section class="pn full"><h3>Data status</h3><div class="kvr"><span>Status</span>${dChip(t)}</div><div class="kvr"><span>Reading timestamp</span><b>${ok&&r.upd?fmtDT(r.upd):'No reading'}</b></div><div class="kvr"><span>Source</span><b>SCADA WinCC (simulated)</b></div></section>
+  <section class="pn full"><h3>Alarm information</h3><div class="alg"><div><h4>Level alarms</h4>${lv.map(x=>alarm(x[0],x[1],x[2],x[3])).join('')}</div><div><h4>Temperature alarms</h4>${tp.map(x=>alarm(x[0],x[1],x[2],x[3])).join('')}</div></div><div class="small muted">${DEMO?'Alarm limits are examples. The real limits come from WinCC and can differ between tanks.':'Alarm states are worked out by this website from the level and temperature readings. Level limits come from the tank height unless set for the tank. They are not read from WinCC alarm tags.'}</div></section>
+  <section class="pn full"><h3>Data status</h3><div class="kvr"><span>Status</span>${dChip(t)}</div><div class="kvr"><span>Reading timestamp</span><b>${ok&&r.upd?fmtDT(r.upd):'No reading'}</b></div><div class="kvr"><span>Source</span><b>SCADA WinCC (${DEMO?'simulated':'live API'})</b></div></section>
   <div class="wnote">Read-only view of WinCC monitoring data. Nothing here can be edited, calibrated or overridden.</div></div></div>`;
 }
 
@@ -285,16 +310,17 @@ const TABS=[['graph','Tank Graphic View'],['tanks','Tank Monitoring'],['int','In
 function render(){
   const a=root.activeElement,id=a&&a.id&&$('#view').contains(a)?a.id:null,ss=id?a.selectionStart:null;
   const k=!INT.sim?'':INT.conn==='Disconnected'?'bad':'ok';
-  $('#meta').innerHTML=`<span>Data source: <b>SCADA WinCC</b></span><span>Connection: ${chip(k,!INT.sim?'Demo, not connected':INT.conn==='Disconnected'?'Disconnected':'Demo')}</span><span>Last successful update: <b><span data-since="${INT.sim?INT.lastOk:''}">${INT.sim?ago(INT.lastOk):'never'}</span></b></span>`;
+  $('#meta').innerHTML=`<span>Data source: <b>SCADA WinCC</b></span><span>Connection: ${DEMO?chip(k,!INT.sim?'Demo, not connected':INT.conn==='Disconnected'?'Disconnected':'Demo'):chip(INT.conn==='Connected'?'ok':INT.conn==='Awaiting data'?'warn':'bad',INT.conn)}</span><span>Last successful update: <b><span data-since="${INT.sim?INT.lastOk:''}">${INT.sim?ago(INT.lastOk):'never'}</span></b></span>`;
   $('#rbtn').innerHTML=SYNC.replace('<svg','<svg class="'+(INT.busy?'spin':'')+'"')+(INT.busy?'Syncing...':'Refresh readings');$('#rbtn').disabled=INT.busy;
   $('#tabs').innerHTML=TABS.map(([k,l])=>`<button role="tab" data-a="tab" data-v="${k}" aria-selected="${S.tab===k}">${l}</button>`).join('');
   gid=0;$('#view').innerHTML=S.tab==='graph'?vGraph():S.tab==='tanks'?vTanks():vInt();
-  const had=$('#modal').firstChild;$('#modal').innerHTML=S.sel?popup(tk(S.sel)):'';
+  const had=$('#modal').firstChild;if(S.sel&&!tk(S.sel))S.sel=null;$('#modal').innerHTML=S.sel?popup(tk(S.sel)):'';
   if(S.sel&&!had){const x=$('#wx');if(x)x.focus()}
   if(id){const e=root.getElementById(id);if(e){e.focus();try{if(ss!=null)e.setSelectionRange(ss,ss)}catch(x){}}}
 }
 function runSync(manual){
   if(INT.busy)return;INT.busy=true;render();
+  if(!DEMO){liveSync().then(ok=>{INT.busy=false;render();if(manual)toast(ok?'Readings refreshed':'Could not refresh. Showing the last readings.')});return}
   setTimeout(()=>{sync();INT.busy=false;render();if(manual)toast(!INT.sim?'No data source connected (demo)':INT.fail?'Refresh failed. Showing last readings as stale.':'Readings refreshed')},800);
 }
 const ACT={
@@ -314,9 +340,10 @@ root.addEventListener('input',e=>{const el=e.target;if(el.dataset.b){S[el.datase
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.sel){S.sel=null;render()}});
 setInterval(()=>{
   root.querySelectorAll('[data-since]').forEach(s=>{const v=+s.dataset.since;if(v)s.textContent=ago(v)});
-  if(!INT.busy&&Date.now()>=nextAt){if(!INT.sim){nextAt=Date.now()+SYNC_MS;return}sync();const a=root.activeElement;if(!(a&&/INPUT|SELECT/.test(a.tagName)))render()}
+  if(!INT.busy&&Date.now()>=nextAt){if(!DEMO){nextAt=Date.now()+SYNC_MS;liveSync().then(()=>{const a=root.activeElement;if(!(a&&/INPUT|SELECT/.test(a.tagName)))render()});return}if(!INT.sim){nextAt=Date.now()+SYNC_MS;return}sync();const a=root.activeElement;if(!(a&&/INPUT|SELECT/.test(a.tagName)))render()}
 },1000);
 render();
+if(!DEMO)liveSync().then(()=>render());
 
 })();
 </script>

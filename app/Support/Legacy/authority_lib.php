@@ -26,6 +26,7 @@ const AUTH_PRODUCTS = [
     'ADO' => ['name' => 'Diesel',      'label' => 'BioDiesel',  'full' => 'DIESEL'],
 ];
 const AUTH_MAX_COMPS = 12;           /* same maximum as Truck Management */
+const AUTH_MAX_COMPANIES = 5;        /* companies (tabs) allowed in one Authority request */
 const AUTH_MAX_CAP   = 100000;       /* sanity limit for a manually typed compartment capacity */
 const AUTH_ISSUED_BY_NAME  = '';     /* optional printed name under "Issued by" on the document */
 const AUTH_STATUSES     = ['Pending Review', 'Approved', 'Declined'];
@@ -179,48 +180,112 @@ function auth_cot_lines(array $req): array {
 
 function auth_control_exists(array $items, string $control, string $exceptId = ''): bool {
     foreach ($items as $it) {
-        if (($it['id'] ?? '') !== $exceptId && strcasecmp(trim((string)($it['control_no'] ?? '')), $control) === 0) { return true; }
+        if (($it['id'] ?? '') === $exceptId) { continue; }
+        if (strcasecmp(trim((string)($it['control_no'] ?? '')), $control) === 0) { return true; }
+        foreach ((array)($it['companies'] ?? []) as $co) {   /* requests with several companies keep one Control No. per company */
+            if (is_array($co) && strcasecmp(trim((string)($co['control_no'] ?? '')), $control) === 0) { return true; }
+        }
     }
     return false;
+}
+/* First Control No. of a validated request ($d['companies']) that is already used by another request, or null. Used under the save lock. */
+function auth_dup_control(array $items, array $d, string $exceptId = ''): ?string {
+    foreach ((array)($d['companies'] ?? []) as $co) {
+        if (auth_control_exists($items, (string)$co['control_no'], $exceptId)) { return (string)$co['control_no']; }
+    }
+    return null;
+}
+/* COT# / Remarks lines per company. The truck's compartment allocation is shared out to the companies in tab order
+   (company 1 is served first for each product), so every company sheet only shows its own litres. Returns [companyIndex => lines]. */
+function auth_cot_split(array $req): array {
+    $cos = array_values((array)($req['companies'] ?? []));
+    if (count($cos) < 2) { return [0 => auth_cot_lines($req)]; }
+    $out = array_fill(0, count($cos), []); $remain = [];
+    foreach ($cos as $ci => $co) {
+        foreach ((array)($co['products'] ?? []) as $p) {
+            $code = $p['code'] ?? auth_code_from_name((string)($p['product'] ?? ''));
+            if ($code !== null) { $remain[$ci][$code] = ($remain[$ci][$code] ?? 0) + (int)$p['volume']; }
+        }
+    }
+    foreach (($req['compartments'] ?? []) as $c) {
+        $code = (string)($c['product'] ?? 'X'); $left = (int)($c['allocated_volume'] ?? 0);
+        if ($code === 'X' || $left <= 0) { continue; }
+        $name = AUTH_PRODUCTS[$code]['full'] ?? (string)($c['product_label'] ?? '');
+        foreach ($cos as $ci => $_) {
+            if ($left <= 0) { break; }
+            $r = (int)($remain[$ci][$code] ?? 0); if ($r <= 0) { continue; }
+            $take = min($left, $r); $remain[$ci][$code] = $r - $take; $left -= $take;
+            $out[$ci][] = (int)($c['number'] ?? 0) . '- ' . auth_fmt_liters($take) . ' L = ' . $name;
+        }
+    }
+    return $out;
 }
 
 /* Returns [data|null, error|null]. $items = existing requests (for the duplicate Control No. pre-check; re-checked under lock on save). */
 function auth_validate_form(array $post, array $items = []): array {
     $d = [];
-    $ctl = trim((string)($post['control_no'] ?? ''));
-    if ($ctl === '') { return [null, 'Control No. is required.']; }
-    if (preg_match('/^\d{4}-$/', $ctl)) { return [null, 'Please type the control number after ' . $ctl . ' (e.g. ' . $ctl . '062).']; }
-    if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._\-\/]{0,29}$/', $ctl)) { return [null, 'Control No. may contain only letters, numbers and - . _ / (maximum 30 characters).']; }
-    if (auth_control_exists($items, $ctl)) { return [null, 'Control No. ' . $ctl . ' already exists. Please enter a different Control No.']; }
-    $d['control_no'] = $ctl;
-    $d['company_name']    = app_clean((string)($post['company_name'] ?? ''), 80);       /* optional, never defaulted */
-    $d['company_address'] = app_clean((string)($post['company_address'] ?? ''), 100);   /* optional, never defaulted */
-    $pick = trim((string)($post['pickup_date'] ?? ''));
-    $dt = DateTime::createFromFormat('!Y-m-d', $pick);
-    if (!$dt || $dt->format('Y-m-d') !== $pick) { return [null, 'Date of Pick-up is required (valid date).']; }
-    $d['pickup_date'] = $pick;
-    $d['attention'] = app_clean((string)($post['attention'] ?? ''), 80);
-    if ($d['attention'] === '') { return [null, 'Attention is required.']; }
-    $d['address']  = app_clean((string)($post['address'] ?? ''), 100);
-    $d['to']       = app_clean((string)($post['to'] ?? ''), 60);
-    $d['thru']     = app_clean((string)($post['thru'] ?? ''), 60);
-    $d['authorized_person'] = app_clean((string)($post['authorized_person'] ?? ''), 60);
-    if ($d['authorized_person'] === '') { return [null, 'Authorized person is required.']; }
-
-    /* products: only Premium R95 / Regular R91 / Diesel; the total is recalculated here */
-    $reqVol = ['R95' => 0, 'R91' => 0, 'ADO' => 0]; $rows = []; $total = 0;
-    $so = (array)($post['so_no'] ?? []); $vl = (array)($post['volume'] ?? []);
-    foreach (AUTH_PRODUCTS as $code => $info) {
-        $vraw = is_array($vl[$code] ?? null) ? '' : (string)($vl[$code] ?? '');
-        $v = auth_parse_int($vraw);
-        if ($v === null) { continue; }
-        if ($v < 1) { return [null, 'Volume for ' . $info['name'] . ' must be a whole number greater than 0 (or leave it blank).']; }
-        $sono = app_clean(is_array($so[$code] ?? null) ? '' : (string)($so[$code] ?? ''), 30);
-        if (preg_match('/^SO\d{4}-\d{2}-$/i', $sono)) { $sono = ''; }   /* prefix only, no number typed */
-        $reqVol[$code] = $v; $total += $v;
-        $rows[] = ['so_no' => $sono, 'product' => $info['full'], 'code' => $code, 'volume' => $v];
+    $str = function ($v, int $n): string { return app_clean(is_array($v) ? '' : (string)$v, $n); };
+    /* One or more companies (tabs on the form): companies[i][company_name | company_address | pickup_date | control_no | so_no[code] | volume[code]].
+       A post in the old single-company shape (company_name, so_no[], volume[] ...) is still understood. */
+    $raw = $post['companies'] ?? null;
+    if (!is_array($raw) || !$raw) {
+        $raw = [[
+            'company_name' => $post['company_name'] ?? '', 'company_address' => $post['company_address'] ?? '',
+            'pickup_date' => $post['pickup_date'] ?? '', 'control_no' => $post['control_no'] ?? '',
+            'so_no' => $post['so_no'] ?? [], 'volume' => $post['volume'] ?? [],
+        ]];
     }
-    if (!$rows) { return [null, 'Enter the requested volume for at least one product.']; }
+    $raw = array_values(array_filter($raw, 'is_array'));
+    if (!$raw) { return [null, 'Enter the company details.']; }
+    if (count($raw) > AUTH_MAX_COMPANIES) { return [null, 'A maximum of ' . AUTH_MAX_COMPANIES . ' companies is allowed in one request.']; }
+    $multi = count($raw) > 1;
+    $reqVol = ['R95' => 0, 'R91' => 0, 'ADO' => 0]; $total = 0; $companies = []; $seenCtl = []; $mergedSo = [];
+    foreach ($raw as $ci => $c) {
+        $lbl = $multi ? 'Company ' . ($ci + 1) . ': ' : '';
+        $ctl = trim($str($c['control_no'] ?? '', 60));
+        if ($ctl === '') { return [null, $lbl . 'Control No. is required.']; }
+        if (preg_match('/^\d{4}-$/', $ctl)) { return [null, $lbl . 'Please type the control number after ' . $ctl . ' (e.g. ' . $ctl . '062).']; }
+        if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._\-\/]{0,29}$/', $ctl)) { return [null, $lbl . 'Control No. may contain only letters, numbers and - . _ / (maximum 30 characters).']; }
+        if (isset($seenCtl[strtolower($ctl)])) { return [null, $lbl . 'Control No. ' . $ctl . ' is used by more than one company. Each company needs its own Control No.']; }
+        $seenCtl[strtolower($ctl)] = true;
+        if (auth_control_exists($items, $ctl)) { return [null, $lbl . 'Control No. ' . $ctl . ' already exists. Please enter a different Control No.']; }
+        $pick = trim($str($c['pickup_date'] ?? '', 10));
+        $dt = DateTime::createFromFormat('!Y-m-d', $pick);
+        if (!$dt || $dt->format('Y-m-d') !== $pick) { return [null, $lbl . 'Date of Pick-up is required (valid date).']; }
+
+        /* products: only Premium R95 / Unleaded R91 / Diesel; the totals are recalculated here */
+        $rows = []; $coTotal = 0;
+        $so = (array)($c['so_no'] ?? []); $vl = (array)($c['volume'] ?? []);
+        foreach (AUTH_PRODUCTS as $code => $info) {
+            $v = auth_parse_int(is_array($vl[$code] ?? null) ? '' : (string)($vl[$code] ?? ''));
+            if ($v === null) { continue; }
+            if ($v < 1) { return [null, $lbl . 'Volume for ' . $info['name'] . ' must be a whole number greater than 0 (or leave it blank).']; }
+            $sono = $str($so[$code] ?? '', 30);
+            if (preg_match('/^SO\d{4}-\d{2}-$/i', $sono)) { $sono = ''; }   /* prefix only, no number typed */
+            $reqVol[$code] += $v; $coTotal += $v; $total += $v;
+            if ($sono !== '' && !isset($mergedSo[$code])) { $mergedSo[$code] = $sono; }
+            $rows[] = ['so_no' => $sono, 'product' => $info['full'], 'code' => $code, 'volume' => $v];
+        }
+        if (!$rows) { return [null, $lbl . 'Enter the requested volume for at least one product.']; }
+        $companies[] = [
+            'company_name' => $str($c['company_name'] ?? '', 80), 'company_address' => $str($c['company_address'] ?? '', 100),
+            'pickup_date' => $pick, 'control_no' => $ctl, 'products' => $rows, 'total_volume' => $coTotal,
+        ];
+    }
+    $d['companies'] = $companies;
+    /* Company 1 also fills the original top-level fields, and "products" holds the TOTAL per product for the whole truck,
+       so the compartment allocation, Loading Ticket, DR and the admin pages keep working unchanged. */
+    $d['control_no'] = $companies[0]['control_no'];
+    $d['company_name'] = $companies[0]['company_name']; $d['company_address'] = $companies[0]['company_address'];
+    $d['pickup_date'] = $companies[0]['pickup_date'];
+    /* Recipient / Authorization are no longer on the form (kept as optional keys for older requests and documents). */
+    $d['attention'] = $str($post['attention'] ?? '', 80); $d['address'] = $str($post['address'] ?? '', 100);
+    $d['to'] = $str($post['to'] ?? '', 60); $d['thru'] = $str($post['thru'] ?? '', 60);
+    $d['authorized_person'] = $str($post['authorized_person'] ?? '', 60);
+    $rows = [];
+    foreach (AUTH_PRODUCTS as $code => $info) {
+        if ($reqVol[$code] > 0) { $rows[] = ['so_no' => $mergedSo[$code] ?? '', 'product' => $info['full'], 'code' => $code, 'volume' => $reqVol[$code]]; }
+    }
     $d['products'] = $rows; $d['total_volume'] = $total;
 
     /* hauling / truck */

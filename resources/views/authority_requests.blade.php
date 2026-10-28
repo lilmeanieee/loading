@@ -2,7 +2,7 @@
 @section('content')
 {!! $pfPre ?? '' !!}@if ($req)<?php $noPlate = trim((string)$req['plate_no']) === ''; $pending = $req['status'] === 'Pending Review';
     $comps = $req['compartments'] ?? []; $tno = (int)($req['loading_ticket_no'] ?? 0); $cots = auth_cot_lines($req); ?>
-<h2>Authority to Withdraw {{ $req['control_no'] }} <span class="pill {{ auth_status_class($req['status']) }}">{{ $req['status'] }}</span></h2>
+<h2>Authority to Withdraw {{ implode(', ', array_filter(array_column((array)($req['companies'] ?? [['control_no' => $req['control_no']]]), 'control_no'))) }} <span class="pill {{ auth_status_class($req['status']) }}">{{ $req['status'] }}</span></h2>
 @if ($noPlate && $pending)<div class="warn"><b>Warning:</b> there is no Plate Number recorded for this Authority to Withdraw. You can still approve it, but the Loading Ticket cannot be completed until the truck is known.</div>@endif
 @if (!empty($req['allocation_pending']) && $pending)<div class="warn"><b>Note:</b> no compartment allocation was entered by Staff. It can be assigned after approval, once the truck is chosen.</div>@endif
 <div class="card"><div class="kv">
@@ -23,7 +23,17 @@
  <b>Total Seals</b><span>{{ $req['total_seals'] }}</span>
  <b>Destination</b><span>{{ $req['destination'] }}</span>
 </div></div>
-<div class="card"><h3>PRODUCTS</h3><div style="overflow-x:auto"><table class="t">
+@if (count((array)($req['companies'] ?? [])) > 1)
+<div class="card"><h3>COMPANIES</h3>
+@foreach ($req['companies'] as $ci => $co)
+<h4 style="margin:{{ $ci ? '18px' : '0' }} 0 6px">Company {{ $ci + 1 }}: {{ trim(($co['company_name'] ?? '') . ' ' . ($co['company_address'] ?? '')) }}</h4>
+<div class="kv" style="margin-bottom:8px"><b>Control No.</b><span>{{ $co['control_no'] ?? '' }}</span><b>Pick-up Date</b><span>{{ date('F d, Y', strtotime($co['pickup_date'] ?? 'now')) }}</span></div>
+<div style="overflow-x:auto"><table class="t"><tr><th>S.O. No.</th><th>Product Name</th><th>Volume Liters</th></tr>
+@foreach ((array)($co['products'] ?? []) as $p)<tr><td>{{ $p['so_no'] ?? '' }}</td><td>{{ AUTH_PRODUCTS[$p['code'] ?? '']['name'] ?? ($p['product'] ?? '') }}</td><td>{{ auth_fmt_liters($p['volume'] ?? 0) }}</td></tr>@endforeach
+<tr><th>&nbsp;</th><th>TOTAL</th><th>{{ auth_fmt_liters($co['total_volume'] ?? 0) }}</th></tr></table></div>
+@endforeach</div>
+@endif
+<div class="card"><h3>PRODUCTS{{ count((array)($req['companies'] ?? [])) > 1 ? ' (ALL COMPANIES - TOTAL FOR THE TRUCK)' : '' }}</h3><div style="overflow-x:auto"><table class="t">
 <tr><th>S.O. No.</th><th>Product Name</th><th>Volume Liters</th></tr>
 @foreach ($req['products'] as $p)<?php $productCode = $p['code'] ?? auth_code_from_name((string)($p['product'] ?? ''));
     $productName = $productCode !== null && isset(AUTH_PRODUCTS[$productCode])
@@ -92,10 +102,10 @@ $productStyle = ''; ?><tr><td>{!! (int)$c['number'] !!}</td><td class="r">{{ aut
  <a class="btn{!! $f === 'pending' ? '' : ' g' !!}" href="authority_requests.php?f=pending">PENDING ({!! (int)auth_pending_count() !!})</a><br><br>
 @if (!$list)<p>{!! $f === 'pending' ? 'No pending Authority requests.' : 'No Authority requests yet.' !!}</p>@else
 <div style="overflow-x:auto"><table class="t">
-<tr><th>Control No.</th><th>Staff</th><th>Created</th><th>Pick-up</th><th>Authorized Person</th><th>Hauling Co.</th><th>Plate #</th><th>Total (L)</th><th>Docs</th><th>Status</th><th>Ticket</th><th></th></tr>
+<tr><th>Control No.</th><th>Staff</th><th>Created</th><th>Pick-up</th><th>Company</th><th>Hauling Co.</th><th>Plate #</th><th>Total (L)</th><th>Docs</th><th>Status</th><th>Ticket</th><th></th></tr>
 @foreach ($list as $it)<?php $tn = (int)($it['loading_ticket_no'] ?? 0); ?>
-<tr{!! ($it['status'] === 'Pending Review' && empty($it['admin_seen_at'])) ? ' style="background:#fff6f6"' : '' !!}><td>{{ $it['control_no'] }}{!! ($it['status'] === 'Pending Review' && empty($it['admin_seen_at'])) ? ' <span class="auth-badge" style="margin-left:4px">NEW</span>' : '' !!}</td><td>{{ $it['staff_name'] }}</td><td>{{ auth_fmt_dt($it['created_at']) }}</td><td>{{ date('M d, Y', strtotime($it['pickup_date'])) }}</td>
-<td>{{ $it['authorized_person'] }}</td><td>{{ $it['hauling_company'] }}</td><td>{!! trim((string)$it['plate_no']) === '' ? '<i style="color:#a33">none</i>' : h($it['plate_no']) !!}</td>
+<tr{!! ($it['status'] === 'Pending Review' && empty($it['admin_seen_at'])) ? ' style="background:#fff6f6"' : '' !!}><td>{!! implode('<br>', array_map(function ($c) { return h((string)($c['control_no'] ?? '')); }, !empty($it['companies']) ? array_values((array)$it['companies']) : [$it])) !!}{!! ($it['status'] === 'Pending Review' && empty($it['admin_seen_at'])) ? ' <span class="auth-badge" style="margin-left:4px">NEW</span>' : '' !!}</td><td>{{ $it['staff_name'] }}</td><td>{{ auth_fmt_dt($it['created_at']) }}</td><td>{{ date('M d, Y', strtotime($it['pickup_date'])) }}</td>
+<td>{!! implode('<br>', array_map(function ($c) { return h((string)($c['company_name'] ?? '') !== '' ? (string)$c['company_name'] : '-'); }, !empty($it['companies']) ? array_values((array)$it['companies']) : [$it])) !!}</td><td>{{ $it['hauling_company'] }}</td><td>{!! trim((string)$it['plate_no']) === '' ? '<i style="color:#a33">none</i>' : h($it['plate_no']) !!}</td>
 <td>{{ auth_fmt_liters($it['total_volume']) }}</td><td>{!! !empty($it['documents']) ? 'Yes (' . count($it['documents']) . ')' : 'No' !!}</td>
 <td><span class="pill {{ auth_status_class($it['status']) }}">{{ $it['status'] }}</span></td>
 <td>{!! $tn > 0 ? '#' . $tn : ($it['status'] === 'Approved' ? '<i style="color:#a33">not yet</i>' : '') !!}</td>
