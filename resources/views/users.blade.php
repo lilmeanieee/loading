@@ -335,7 +335,8 @@
                 <button type="submit" class="users-btn users-btn-danger">Delete</button>
               </form>
               @endif
-            </div></td>
+            </div>
+          </td>
           </tr>
         @endforeach
         </tbody>
