@@ -1,0 +1,20 @@
+remove the phase 1 for now. aside from the scada monitoring, I want to add the audit/log treacking of the fuel per tank, such as:
+* which gantry. which loading arm of the gantry, what product, additives was used to load the truck. and how much liters were it
+* how many liters are being tranfered from mother tank to the source tank
+* the updated tank level and such when trucks were being loaded, receiving from mother tank to source tank, receiving from the ship vessel to the mother tank.
+* 
+
+GMT if mother tank of GDT 1 and 2
+DMT is mother tank of DDT 1
+EMT is mother tank of EDT 1
+
+we have 4 gantry. just ask me for more info and I will try to provide
+
+when they are loading the truck there is an IC card used where they tap it in the (idk what is it called) with the specific product. the ic card will display the set volume, plate number of truck. there is also a state status: free and loading.
+see the attached phpto
+I am not yet sure with the whole process
+
+
+red - 
+green -  
+diesel

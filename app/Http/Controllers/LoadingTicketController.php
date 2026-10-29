@@ -71,7 +71,7 @@ class LoadingTicketController extends LegacyController
                         }
 
                         if ($authId !== '') {
-                            if (!app_is_admin()) { lt_flash('Only an Administrator can create a Loading Ticket from an Authority to Withdraw.', 'err'); lt_redirect('tab=create'); }
+                            if (!app_is_admin() && !app_is_operator()) { lt_flash('Only an Administrator or Operator can create a Loading Ticket from an Authority to Withdraw.', 'err'); lt_redirect('tab=create'); }
                             $authReq = auth_find(auth_load(), $authId);
                             if (!$authReq || ($authReq['status'] ?? '') !== 'Approved') { lt_flash('The Authority to Withdraw was not found or is not approved.', 'err'); lt_redirect('tab=create'); }
                             $dupNo = auth_existing_ticket($authReq);
@@ -81,7 +81,7 @@ class LoadingTicketController extends LegacyController
                                Reallocate on the server every time so a changed dropdown selection is saved, while
                                enforcing the Authority's approved product totals and the selected truck's capacities. */
                             $tCapsA = lt_active($selectedTruck);
-                            [$compsA, $errsA] = auth_allocate(auth_req_volumes($authReq), $tCapsA, (array)($_POST['product'] ?? []));
+                            [$compsA, $errsA] = auth_allocate_by_product(auth_req_volumes($authReq), $tCapsA, (array)($_POST['product'] ?? []));
                             if ($errsA) { lt_flash('Ticket NOT saved. ' . implode(' ', $errsA), 'err'); lt_redirect('tab=create&plate=' . urlencode($plate) . '&driver=' . urlencode($driver) . $authQ); }
                             /* Use the standard Authority allocation calculation. Product dropdown changes determine
                                each compartment's calculated volume; no separate Actual Authority Load override. */
@@ -297,6 +297,8 @@ class LoadingTicketController extends LegacyController
                             0,
                             6
                         );
+                        $expiryIn = trim((string)($_POST['expiry_date'] ?? ''));
+                        $expiry   = lt_expiry_norm($expiryIn);
 
                         $capIn = (
                             isset($_POST['cap']) && is_array($_POST['cap'])
@@ -317,6 +319,10 @@ class LoadingTicketController extends LegacyController
                         } elseif ($account === '' || $hauler === '' || $driver === '') {
 
                             $err = 'Account, hauler and the primary driver are required. Additional drivers are optional.';
+
+                        } elseif ($expiryIn !== '' && $expiry === '') {
+
+                            $err = 'Expiry Date is not a valid date.';
 
                         } elseif ($n < 1 || $n > 12) {
 
@@ -360,7 +366,8 @@ class LoadingTicketController extends LegacyController
                                     ? 'INACTIVE'
                                     : 'ACTIVE'
                             ),
-                            'seals'   => $seals
+                            'seals'   => $seals,
+                            'expiry'  => $expiry
                         ];
 
                         try {
@@ -528,8 +535,8 @@ class LoadingTicketController extends LegacyController
 
 
                 /* ===== Dashboard-integrated pages ===================================== */
-                $tab = (string)($_GET['tab'] ?? 'create');
-                if (!in_array($tab, ['create', 'history', 'trucks'], true)) { $tab = 'create'; }
+                $tab = (string)($_GET['tab'] ?? 'pending');
+                if (!in_array($tab, ['pending', 'create', 'history', 'trucks'], true)) { $tab = 'pending'; }
                 $flash = $_SESSION['lt_flash'] ?? null; unset($_SESSION['lt_flash']);
                 $self = basename(pf_self());
                 $canManage = lt_can_manage();

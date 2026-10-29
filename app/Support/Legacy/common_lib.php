@@ -83,6 +83,7 @@ function app_is_developer_mode(): bool { return ($_SESSION['role'] ?? '') === 'd
 function app_assignable_roles(): array { return array_merge(APP_VIEW_AS_ROLES, app_is_developer_mode() ? ['developer'] : []); }
 function app_is_admin(): bool { return in_array($_SESSION['role'] ?? '', ['admin', 'developer'], true); }
 function app_is_staff(): bool { return ($_SESSION['role'] ?? '') === 'staff'; }
+function app_is_operator(): bool { return ($_SESSION['role'] ?? '') === 'operator'; }
 function app_is_monitoring_officer(): bool { return ($_SESSION['role'] ?? '') === 'monitoring_officer'; }
 function app_is_fuel_operations_analyst(): bool { return ($_SESSION['role'] ?? '') === 'fuel_operations_analyst'; }
 function app_is_readonly_monitor(): bool { return app_is_monitoring_officer() || app_is_fuel_operations_analyst(); }
@@ -115,6 +116,9 @@ function app_require_login(): void {
         $_SESSION=[]; if(true) pf_session_destroy(); app_go('login.php?expired=1');
     }
     if (sec_needs_reauth() && basename((string)(pf_script_name() ?? '')) !== 'reauth.php') {
+        if (sec_is_poll()) {   /* background polling must not redirect or email a code while nobody is at the screen */
+            http_response_code(401); header('Content-Type: application/json; charset=utf-8'); echo json_encode(['ok' => false, 'reauth' => true]); pf_exit();
+        }
         $_SESSION['reauth_return'] = basename((string)(pf_script_name() ?? 'dashboard.php')) . (!empty($_SERVER['QUERY_STRING']) ? '?' . $_SERVER['QUERY_STRING'] : '');
         app_go('reauth.php');
     }
@@ -141,6 +145,11 @@ function app_require_history_view(): void {
     if (!app_is_admin() && !app_is_readonly_monitor()) {
         http_response_code(403); sec_audit('UNAUTHORIZED_ACCESS','FAILED'); pf_exit('Access denied.');
     }
+}
+/* Authority to Withdraw review (approve / decline): Admin and Operator. */
+function app_require_authority_review(): void {
+    app_require_login();
+    if (!app_is_admin() && !app_is_operator()) { http_response_code(403); sec_audit('UNAUTHORIZED_ACCESS','FAILED'); pf_exit('Access denied.'); }
 }
 function app_require_staff(): void {
     app_require_login();
@@ -181,8 +190,10 @@ function pf_layout_data(string $title, string $active = ''): array {
     /* Sidebar navigation, grouped. Visibility rules are unchanged: staff are confined to the Authority module
        (enforced server-side in app_require_login), only admins see the admin links. */
     $pend = 0; $regPend = 0;
-    if (app_is_admin()) {
+    if (app_is_admin() || app_is_operator()) {
         try { require_once __DIR__ . '/authority_lib.php'; $pend = auth_pending_count(); } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $pend = 0; }
+    }
+    if (app_is_admin()) {
         try { require_once __DIR__ . '/registration_lib.php'; $regPend = reg_pending_count(); } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $regPend = 0; }
     }
     /* Count only messages that are still sent, unread, and visible to this account. */
@@ -227,7 +238,7 @@ function pf_layout_data(string $title, string $active = ''): array {
         ];
     } else {
         $navGroups = [
-            'Workspace' => [['dashboard', 'dashboard.php', 'Dashboard'], ['ticket', 'loading_ticket.php', 'Loading Ticket']],
+            'Workspace' => [['dashboard', 'dashboard.php', 'Dashboard'], ['ticket', 'loading_ticket.php', 'Loading Ticket'], ['authority_admin', 'authority_requests.php', 'Authority to Load', $pend]],
             'Account'   => [['account', 'account.php', 'Change Password'], ['messages', 'messages.php', 'Messages']],
         ];
     }

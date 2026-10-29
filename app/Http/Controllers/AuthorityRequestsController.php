@@ -15,7 +15,7 @@ class AuthorityRequestsController extends LegacyController
         return $this->run($request, function () use ($request) {
             $pfPre = '';
 
-            app_require_admin();
+            app_require_authority_review();
 
             if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!app_csrf_ok()) { http_response_code(400); pf_exit('Invalid request.'); }

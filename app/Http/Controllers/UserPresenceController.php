@@ -74,6 +74,7 @@ class UserPresenceController extends LegacyController
                 pf_exit();
             }
 
+                        if (($_POST['active'] ?? '') === '1') { sec_touch_activity(); }   /* the browser saw the user move / click / type since the last heartbeat */
             $page = basename((string)($_POST['page'] ?? ''));
             try {
                 $db = pafuel_db();

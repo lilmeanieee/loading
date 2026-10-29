@@ -86,6 +86,14 @@
         } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; }
             error_log('[PA FUEL compartment seal columns migration] ' . $e->getMessage());
         }
+        /* Truck expiry date (optional). Added automatically; existing trucks keep an empty date and are never flagged. */
+        try {
+            $truckColumns = $db->query("SHOW COLUMNS FROM trucks")->fetchAll(PDO::FETCH_ASSOC);
+            $truckColumnNames = array_map(static function ($column) { return (string)($column['Field'] ?? $column['field'] ?? ''); }, $truckColumns);
+            if (!in_array('expiry_date', $truckColumnNames, true)) $db->exec('ALTER TABLE trucks ADD COLUMN expiry_date DATE NULL');
+        } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; }
+            error_log('[PA FUEL truck expiry column migration] ' . $e->getMessage());
+        }
         /* Upgrade older localhost databases safely: multiple driver records may share one plate. */
         static $driversIndexChecked = false;
         if (!$driversIndexChecked) {
@@ -114,13 +122,42 @@
     function lt_backup(string $name): void {}
     function lt_write_atomic(string $name, string $content): void { throw new RuntimeException('Direct text storage is disabled; use MySQL.'); }
     function lt_trucks_load(): array {
-        $out=[]; $rows=pafuel_db()->query("SELECT plate,account,hauler,driver,compartments,cap1,cap2,cap3,cap4,cap5,cap6,cap7,cap8,cap9,cap10,cap11,cap12,status,seals FROM trucks ORDER BY plate,driver");
-        foreach($rows as $r){$caps=[];for($i=1;$i<=12;$i++)$caps[$i]=max(0,(int)$r['cap'.$i]);$plate=lt_plate($r['plate']);$driver=lt_text($r['driver']??'',80);$key=$plate.'|'.strtoupper($driver);$out[$key]=['key'=>$key,'plate'=>$plate,'account'=>$r['account'],'hauler'=>$r['hauler'],'driver'=>$driver,'n'=>max(0,min(12,(int)$r['compartments'])),'caps'=>$caps,'status'=>trim($r['status'])==='INACTIVE'?'INACTIVE':'ACTIVE','seals'=>trim((string)($r['seals']??''))];} return $out;
+        $out=[]; $rows=pafuel_db()->query("SELECT * FROM trucks ORDER BY plate,driver");
+        foreach($rows as $r){$caps=[];for($i=1;$i<=12;$i++)$caps[$i]=max(0,(int)$r['cap'.$i]);$plate=lt_plate($r['plate']);$driver=lt_text($r['driver']??'',80);$key=$plate.'|'.strtoupper($driver);$out[$key]=['key'=>$key,'plate'=>$plate,'account'=>$r['account'],'hauler'=>$r['hauler'],'driver'=>$driver,'n'=>max(0,min(12,(int)$r['compartments'])),'caps'=>$caps,'status'=>trim($r['status'])==='INACTIVE'?'INACTIVE':'ACTIVE','seals'=>trim((string)($r['seals']??'')),'expiry'=>lt_expiry_norm($r['expiry_date']??'')];} return $out;
     }
     function lt_trucks_by_plate(array $trucks, string $plate): array { $plate=lt_plate($plate);$out=[];foreach($trucks as $t)if(lt_plate($t['plate'])===$plate)$out[]=$t;usort($out,fn($a,$b)=>strcasecmp($a['driver'],$b['driver']));return $out; }
     function lt_truck_find(array $trucks,string $plate,string $driver): ?array { $plate=lt_plate($plate);$driver=lt_text($driver,80);foreach($trucks as $t)if(lt_plate($t['plate'])===$plate&&strcasecmp(lt_text($t['driver'],80),$driver)===0)return $t;return null; }
     function lt_trucks_save(array $trucks): void {
-        $db=pafuel_db();$db->beginTransaction();try{$db->exec('DELETE FROM trucks');$st=$db->prepare("INSERT INTO trucks(plate,account,hauler,driver,compartments,cap1,cap2,cap3,cap4,cap5,cap6,cap7,cap8,cap9,cap10,cap11,cap12,status,seals,raw_line) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");foreach($trucks as $t){$caps=[];for($i=1;$i<=12;$i++)$caps[]=$t['caps'][$i]??0;$raw=implode('|',array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'']));$st->execute(array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'',$raw]));}$db->commit();}catch(Throwable $e){ if ($e instanceof \PfExit) { throw $e; }$db->rollBack();throw $e;}}
+        $db=pafuel_db();$db->beginTransaction();try{$db->exec('DELETE FROM trucks');$st=$db->prepare("INSERT INTO trucks(plate,account,hauler,driver,compartments,cap1,cap2,cap3,cap4,cap5,cap6,cap7,cap8,cap9,cap10,cap11,cap12,status,seals,raw_line) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");foreach($trucks as $t){$caps=[];for($i=1;$i<=12;$i++)$caps[]=$t['caps'][$i]??0;$raw=implode('|',array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'']));$st->execute(array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'',$raw]));}if(lt_trucks_has_expiry($db)){$ux=$db->prepare('UPDATE trucks SET expiry_date=? WHERE plate=? AND driver=?');foreach($trucks as $t){$ex=lt_expiry_norm($t['expiry']??'');$ux->execute([$ex!==''?$ex:null,$t['plate'],$t['driver']]);}}$db->commit();}catch(Throwable $e){ if ($e instanceof \PfExit) { throw $e; }$db->rollBack();throw $e;}}
+    /* ===== Truck expiry flag: a truck that is expired or about to expire is FLAGGED but can still be used ===== */
+    function lt_expiry_norm($v): string {
+        $v = substr(trim((string)$v), 0, 10); if ($v === '' || strpos($v, '0000') === 0) { return ''; }
+        $d = DateTime::createFromFormat('!Y-m-d', $v);
+        return ($d && $d->format('Y-m-d') === $v) ? $v : '';
+    }
+    function lt_trucks_has_expiry(PDO $db): bool {
+        static $has = null; if ($has !== null) { return $has; }
+        try {
+            foreach ($db->query('SHOW COLUMNS FROM trucks')->fetchAll(PDO::FETCH_ASSOC) as $c) { if ((string)($c['Field'] ?? $c['field'] ?? '') === 'expiry_date') { return $has = true; } }
+        } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } }
+        return $has = false;
+    }
+    /* state: none (no date) | ok | soon (expires within $warn days, default 30) | expired */
+    function lt_truck_expiry(array $t, int $warn = 30): array {
+        $e = lt_expiry_norm($t['expiry'] ?? '');
+        if ($e === '') { return ['state' => 'none', 'days' => 0, 'date' => '', 'label' => '']; }
+        $tz = new DateTimeZone(LT_TZ);
+        $today = new DateTime('today', $tz); $d = DateTime::createFromFormat('!Y-m-d', $e, $tz);
+        $days = (int)$today->diff($d)->format('%r%a'); $pretty = $d->format('M j, Y');
+        if ($days < 0) { return ['state' => 'expired', 'days' => $days, 'date' => $e, 'label' => 'EXPIRED ' . abs($days) . ' day' . (abs($days) === 1 ? '' : 's') . ' ago (' . $pretty . ')']; }
+        if ($days <= $warn) { return ['state' => 'soon', 'days' => $days, 'date' => $e, 'label' => ($days === 0 ? 'EXPIRES TODAY' : 'EXPIRES IN ' . $days . ' day' . ($days === 1 ? '' : 's')) . ' (' . $pretty . ')']; }
+        return ['state' => 'ok', 'days' => $days, 'date' => $e, 'label' => ''];
+    }
+    function lt_expiry_badge(array $t): string {
+        $x = lt_truck_expiry($t); if ($x['state'] !== 'expired' && $x['state'] !== 'soon') { return ''; }
+        $css = $x['state'] === 'expired' ? 'background:#fde5e5;color:#a33;border:1px solid #e3a3a3' : 'background:#fff3cd;color:#8a6d00;border:1px solid #e0b84c';
+        return '<span style="display:inline-block;margin-left:6px;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700;white-space:nowrap;' . $css . '">' . htmlspecialchars($x['label'], ENT_QUOTES, 'UTF-8') . '</span>';
+    }
     function lt_active(array $t): array {
         $o = [];
         for ($i = 1; $i <= min(12, (int)$t['n']); $i++) { if (($t['caps'][$i] ?? 0) > 0) { $o[$i] = (int)$t['caps'][$i]; } }

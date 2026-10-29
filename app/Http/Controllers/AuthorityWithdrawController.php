@@ -28,7 +28,7 @@ class AuthorityWithdrawController extends LegacyController
                 [$matches, $inactive] = auth_trucks_for_plate(lt_plate((string)$_GET['truck']));
                 foreach ($matches as $t) {
                     $caps = []; foreach (lt_active($t) as $n => $c) { $caps[] = ['n' => (int)$n, 'cap' => (int)$c]; }
-                    $out['matches'][] = ['plate' => $t['plate'], 'driver' => $t['driver'], 'hauler' => $t['hauler'], 'seals' => (string)$t['seals'], 'caps' => $caps];
+                    $ex = lt_truck_expiry($t); $out['matches'][] = ['plate' => $t['plate'], 'driver' => $t['driver'], 'hauler' => $t['hauler'], 'seals' => (string)$t['seals'], 'caps' => $caps, 'exp_state' => $ex['state'], 'exp_label' => $ex['label']];
                 }
                 $out['found'] = count($out['matches']) > 0; $out['inactive'] = $inactive;
                 echo json_encode($out); pf_exit();
