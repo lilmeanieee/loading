@@ -157,6 +157,35 @@ function auth_allocate(array $reqVol, array $caps, array $prod): array {
 }
 
 
+/* ---------- PER-PRODUCT ALLOCATION (Operator, Loading Ticket) ----------
+   Each compartment loads the product the Operator selected, taking min(capacity, litres of THAT product still to allocate), in compartment order.
+   The ticket therefore loads exactly the requested litres of every product. A compartment set to a product that is not (or no longer) needed,
+   or a product that is short of compartment capacity, is reported. Same shape as auth_allocate(): [compartments list, errors list]. */
+function auth_allocate_by_product(array $reqVol, array $caps, array $prod): array {
+    $err = []; $comps = []; $remain = [];
+    foreach (AUTH_PRODUCTS as $code => $_i) { $remain[$code] = max(0, (int)($reqVol[$code] ?? 0)); }
+    ksort($caps);
+    foreach ($caps as $n => $cap) {
+        $n = (int)$n; $cap = (int)$cap; $p = strtoupper(trim((string)($prod[$n] ?? 'X')));
+        if ($cap < 1) { $err[] = 'Compartment ' . $n . ' must have a capacity greater than 0.'; continue; }
+        if ($p === '') { $p = 'X'; }
+        $alloc = 0;
+        if ($p !== 'X') {
+            if (!isset(AUTH_PRODUCTS[$p])) { $err[] = 'Compartment ' . $n . ' has an invalid product.'; $p = 'X'; }
+            else {
+                $alloc = min($cap, $remain[$p]); $remain[$p] -= $alloc;
+                if ($alloc < 1) { $err[] = 'Compartment ' . $n . ' is set to ' . AUTH_PRODUCTS[$p]['name'] . ' but no more ' . AUTH_PRODUCTS[$p]['name'] . ' is requested. Set it to No Load.'; }
+            }
+        }
+        $comps[$n] = ['number' => $n, 'capacity' => $cap, 'product' => $p, 'product_label' => $p === 'X' ? 'NO LOAD' : AUTH_PRODUCTS[$p]['label'], 'allocated_volume' => $alloc];
+    }
+    foreach (AUTH_PRODUCTS as $code => $info) {
+        if ($remain[$code] > 0) { $err[] = $info['name'] . ' is short by ' . auth_fmt_liters($remain[$code]) . ' L: assign more compartments to it.'; }
+    }
+    ksort($comps);
+    return [array_values($comps), $err];
+}
+
 function auth_cot_lines(array $req): array {
     $out = [];
 
@@ -288,59 +317,31 @@ function auth_validate_form(array $post, array $items = []): array {
     }
     $d['products'] = $rows; $d['total_volume'] = $total;
 
-    /* hauling / truck */
-    $plate = strtoupper(app_clean((string)($post['plate_no'] ?? ''), 20));      /* OPTIONAL - never blocks submission */
-    $cprod = (array)($post['comp_product'] ?? []);
-    $d['driver'] = ''; $caps = []; $mode = 'none';
-    if ($plate !== '') {
-        [$matches, $inactive] = auth_trucks_for_plate($plate);
-        if (!$matches) {
-            return [null, $inactive ? 'Truck ' . $plate . ' is INACTIVE and cannot be loaded. You may continue without a Plate Number, or enter a valid registered truck.'
-                                   : 'Truck/Plate Number not found. You may continue without a Plate Number, or enter a valid registered truck.'];
-        }
-        $drv = app_clean((string)($post['driver'] ?? ''), 80); $truck = null;
-        if ($drv === '' && count($matches) === 1) { $truck = $matches[0]; }
-        elseif ($drv === '') { return [null, 'Plate ' . $plate . ' has more than one driver on record. Please select the driver.']; }
-        else { foreach ($matches as $m) { if (strcasecmp($m['driver'], $drv) === 0) { $truck = $m; break; } } }
-        if (!$truck) { return [null, 'The selected driver is not registered for plate ' . $plate . '.']; }
-        $plate = lt_plate($truck['plate']);
-        $caps = lt_active($truck);                    /* capacities come ONLY from Truck Management */
-        if (!$caps) { return [null, 'This truck has no active compartments in Truck Management.']; }
-        $d['hauling_company'] = $truck['hauler']; $d['driver'] = $truck['driver'];
-        $typedSeals = preg_replace('/\D/', '', app_clean((string)($post['total_seals'] ?? ''), 20));
-        $d['total_seals'] = ($typedSeals !== '') ? $typedSeals : (string)$truck['seals']; $mode = 'registered';
-    } else {
-        $d['hauling_company'] = app_clean((string)($post['hauling_company'] ?? ''), 80);
-        $d['driver']          = app_clean((string)($post['driver'] ?? ''), 80);
-        $d['total_seals']     = app_clean((string)($post['total_seals'] ?? ''), 20);
-        $cc = (array)($post['comp_cap'] ?? []);
-        for ($n = 1; $n <= AUTH_MAX_COMPS; $n++) {
-            $raw = is_array($cc[$n] ?? null) ? '' : (string)($cc[$n] ?? '');
-            $c = auth_parse_int($raw);
-            $pr = strtoupper(trim((string)($cprod[$n] ?? '')));
-            if ($c === null) {
-                if ($pr !== '' && $pr !== 'X') { return [null, 'Compartment ' . $n . ' has a product but no capacity.']; }
-                continue;
-            }
-            if ($c < 1 || $c > AUTH_MAX_CAP) { return [null, 'Compartment ' . $n . ' capacity must be a whole number between 1 and ' . auth_fmt_liters(AUTH_MAX_CAP) . '.']; }
-            $caps[$n] = $c;
-        }
-        if ($caps) { $mode = 'manual'; }
+    /* hauling / truck: the Plate # is REQUIRED and must be a registered, active truck. Staff no longer allocate compartments:
+       the Operator allocates the products per compartment when the Loading Ticket is created. A truck whose expiry date is near/past
+       is only flagged (never blocked). */
+    $plate = strtoupper(app_clean((string)($post['plate_no'] ?? ''), 20));
+    if ($plate === '') { return [null, 'Plate # is required.']; }
+    [$matches, $inactive] = auth_trucks_for_plate($plate);
+    if (!$matches) {
+        return [null, $inactive ? 'Truck ' . $plate . ' is INACTIVE and cannot be loaded. Please enter a valid registered truck.'
+                               : 'Truck/Plate Number not found. Please enter a valid registered truck.'];
     }
-    $d['plate_no'] = $plate; $d['truck_mode'] = $mode;
+    $drv = app_clean((string)($post['driver'] ?? ''), 80); $truck = null;
+    if ($drv === '' && count($matches) === 1) { $truck = $matches[0]; }
+    elseif ($drv === '') { return [null, 'Plate ' . $plate . ' has more than one driver on record. Please select the driver.']; }
+    else { foreach ($matches as $m) { if (strcasecmp($m['driver'], $drv) === 0) { $truck = $m; break; } } }
+    if (!$truck) { return [null, 'The selected driver is not registered for plate ' . $plate . '.']; }
+    $plate = lt_plate($truck['plate']);
+    $caps = lt_active($truck);                    /* capacities come ONLY from Truck Management */
+    if (!$caps) { return [null, 'This truck has no active compartments in Truck Management.']; }
+    $d['hauling_company'] = $truck['hauler']; $d['driver'] = $truck['driver'];
+    $typedSeals = preg_replace('/\D/', '', app_clean((string)($post['total_seals'] ?? ''), 20));
+    $d['total_seals'] = ($typedSeals !== '') ? $typedSeals : (string)$truck['seals'];
+    $d['plate_no'] = $plate; $d['truck_mode'] = 'registered';
     $d['destination'] = app_clean((string)($post['destination'] ?? ''), 80);
-
-    if ($caps) {
-        [$comps, $errs] = auth_allocate($reqVol, $caps, $cprod);
-        if ($errs) { return [null, implode(' ', $errs)]; }
-        $d['compartments'] = $comps; $d['allocation_pending'] = false;
-        $capSum = 0; foreach ($comps as $c) { $capSum += $c['capacity']; }
-        $d['capacity'] = (string)$capSum;
-    } else {
-        /* No plate and no manual compartments: allowed. The Admin assigns compartments when the truck is known. */
-        $d['compartments'] = []; $d['allocation_pending'] = true;
-        $d['capacity'] = '';
-    }
+    $d['compartments'] = []; $d['allocation_pending'] = true;
+    $d['capacity'] = (string)array_sum(array_map('intval', $caps));
     $d['remarks'] = [];                              /* COT lines derived from compartments (kept for the older document layout) */
     foreach ($d['compartments'] as $c) { if ($c['product'] !== 'X') { $d['remarks'][] = ['liters' => $c['allocated_volume'], 'text' => $c['product_label']]; } }
     return [$d, null];
@@ -411,7 +412,7 @@ function auth_collect_uploads(string $field = 'docs'): array {
 
 /* Can this session user see this request? (admin: all; staff: only their own) */
 function auth_can_view(array $req): bool {
-    if (app_is_admin()) { return true; }
+    if (app_is_admin() || app_is_operator()) { return true; }
     return app_is_staff() && strtolower((string)($req['staff_user'] ?? '')) === strtolower((string)($_SESSION['user_id'] ?? ''));
 }
 function auth_styles(): string {

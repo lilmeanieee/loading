@@ -13,7 +13,7 @@ class AuthorityDocController extends LegacyController
         $this->boot();
         return $this->run($request, function () use ($request) {
             app_require_login();
-            if (!app_is_admin() && !app_is_staff()) { http_response_code(403); pf_exit('Not allowed.'); }
+            if (!app_is_admin() && !app_is_operator() && !app_is_staff()) { http_response_code(403); pf_exit('Not allowed.'); }
 
             $req = auth_find(auth_load(), (string)($_GET['id'] ?? ''));
             if (!$req || !auth_can_view($req)) { http_response_code(404); pf_exit('Request not found.'); }
@@ -34,7 +34,7 @@ class AuthorityDocController extends LegacyController
             }
             $dash  = function (string $s): string { return $s !== '' ? h($s) : '&nbsp;'; };
             $pdfName = 'Authority-to-Withdraw-' . preg_replace('/[^A-Za-z0-9\-]+/', '-', implode('-', array_column($cos, 'control_no'))) . '.pdf';
-            $back = app_is_admin() ? 'authority_requests.php?id=' . urlencode($req['id']) : 'authority_withdraw.php';
+            $back = (app_is_admin() || app_is_operator()) ? 'authority_requests.php?id=' . urlencode($req['id']) : 'authority_withdraw.php';
             return $this->page('authority_doc', get_defined_vars());
         });
     }

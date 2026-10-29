@@ -9,7 +9,9 @@
     .lt-tabs a.on{background:#1f4d2e;color:#fff;border-color:#1f4d2e}   /* unchanged: still the active colour of the Trucks tab */
     /* Per-tab active colours (only the ACTIVE tab is coloured; each tab has its own class) */
     .lt-tabs a.lt-tab-create.on{background:var(--lt-tab);border-color:var(--lt-tab)}     /* Create Ticket = colour of the ACTIVE PHASE (set inline from tks_active_phase()) */
-    .lt-tabs a.lt-tab-history.on{background:#0f766e;border-color:#0f766e}                /* Ticket History = teal, independent of the phase */
+    .lt-tabs a.lt-tab-history.on{background:#0f766e;border-color:#0f766e}
+    .lt-tabs a.lt-tab-pending.on{background:#b45309;border-color:#b45309}                /* Pending = amber */
+    .lt-tab-count{display:inline-block;min-width:18px;margin-left:6px;padding:0 6px;border-radius:10px;background:#dc2626;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center}                /* Ticket History = teal, independent of the phase */
     .lt-box{border:1px solid #ccc;padding:14px;margin:0 0 14px;border-radius:0 4px 4px 4px;background:#fff}
     .lt-msg{padding:10px 12px;margin:10px 0;border-radius:4px}.lt-msg.ok{background:#e3f4e6;border:1px solid #9c9}.lt-msg.err{background:#fde5e5;border:1px solid #d99}
     /* PREMIUM TRUCK SEARCH FEEDBACK + HIGH-VISIBILITY TRUCK / HISTORY UI */
@@ -327,10 +329,21 @@
 </style>
     <div class="lt-wrap">
     <h2>Loading Ticket</h2>
+<?php
+    /* ATWs waiting for the Operator: still waiting for approval, or approved and no ticket created yet. */
+    $atwTkMap = []; foreach (lt_tickets_load() as $atwX) { if (!empty($atwX['authority_id'])) { $atwTkMap[(string)$atwX['authority_id']] = (int)$atwX['no']; } }
+    $atwWait = [];
+    foreach (auth_load() as $atw) {
+        $stA = (string)($atw['status'] ?? '');
+        if ($stA === 'Pending Review' || ($stA === 'Approved' && empty($atwTkMap[(string)($atw['id'] ?? '')]))) { $atwWait[] = $atw; }
+    }
+    usort($atwWait, function ($a, $b) { return strcmp((string)($b['created_at'] ?? ''), (string)($a['created_at'] ?? '')); });
+?>
     <div class="lt-tabs">
 <?php $ltCreateColor = ((int)tks_active_phase() === 1)
          ? (defined('TKS_COLOR_PHASE1') ? TKS_COLOR_PHASE1 : '#4f46e5')
          : (defined('TKS_COLOR_PHASE2') ? TKS_COLOR_PHASE2 : '#00bcd4'); ?>
+     <a class="lt-tab-pending {!! $tab === 'pending' ? 'on' : '' !!}" href="{{ $self }}?tab=pending">Pending{!! count($atwWait) > 0 ? '<span class="lt-tab-count">' . (int)count($atwWait) . '</span>' : '' !!}</a>
      <a class="lt-tab-create {!! $tab === 'create' ? 'on' : '' !!}" style="--lt-tab:{{ $ltCreateColor }}" href="{{ $self }}?tab=create">Create Ticket</a>
      <a class="lt-tab-history {!! $tab === 'history' ? 'on' : '' !!}" href="{{ $self }}?tab=history">Ticket History</a>
      <a class="lt-tab-trucks {!! $tab === 'trucks' ? 'on' : '' !!}" href="{{ $self }}?tab=trucks">Trucks</a>
@@ -347,14 +360,73 @@ window.addEventListener('load', function() {
     echo '<div class="lt-msg ' . h($flash[0]) . '">' . h($flash[1]) . '</div>';
 } ?>
 
-    @if ($tab === 'create')<?php $plateQ = lt_plate($_GET['plate'] ?? '');
+    @if ($tab === 'pending')<?php $atwTrucks = lt_trucks_load(); $atwNeedReview = 0; foreach ($atwWait as $aw) { if (($aw['status'] ?? '') === 'Pending Review') { $atwNeedReview++; } } ?>
+     <style>
+      .lt-pd-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
+      .lt-pd-bar input{flex:1 1 260px;max-width:420px;padding:9px 11px;border:1px solid #cbd5e1;border-radius:7px;font-size:14px;min-width:0}
+      .lt-pd-wrap{overflow-x:auto}
+      .lt-pd-t tr.pd-go{cursor:pointer}.lt-pd-t tr.pd-go:hover td{background:#f1f8ef}
+      .lt-pd-pill{display:inline-block;padding:2px 10px;border-radius:12px;font-size:12px;font-weight:700;white-space:nowrap}
+      .lt-pd-pill.pend{background:#fff3cd;color:#8a6d00}.lt-pd-pill.ok{background:#dff3e3;color:#1b6b30}
+     </style>
+     <h3>PENDING AUTHORITY TO WITHDRAW</h3>
+     <p style="margin:0 0 10px;font-size:13px;color:#566">Authority to Withdraw submitted by Staff. Open an approved one to allocate its products to the truck's compartments and create the Loading Ticket.
+      @if ($atwNeedReview > 0)<b style="color:#8a6d00">{!! (int)$atwNeedReview !!} still waiting for approval.</b>@endif</p>
+     <div class="lt-pd-bar"><input type="search" id="pdSearch" placeholder="Search control no., company, plate, driver, product..." autocomplete="off"></div>
+     @if (!$atwWait)
+      <div class="lt-msg ok">No pending Authority to Withdraw right now. Use the Create Ticket tab to enter a ticket manually.</div>
+     @else
+     <div class="lt-pd-wrap"><table class="lt-t lt-pd-t" id="pdTable">
+      <tr><th>Control No.</th><th>Company</th><th>Plate #</th><th>Driver</th><th>Requested Products</th><th>Total (L)</th><th>Pick-up</th><th>Status</th><th></th></tr>
+      @foreach ($atwWait as $r)<?php $st = (string)($r['status'] ?? ''); $pdCos = !empty($r['companies']) ? array_values((array)$r['companies']) : [$r];
+            $pdVol = auth_req_volumes($r); $pdProds = [];
+            foreach (AUTH_PRODUCTS as $pdCode => $pdInfo) { if (($pdVol[$pdCode] ?? 0) > 0) { $pdProds[] = $pdInfo['name'] . ': ' . auth_fmt_liters($pdVol[$pdCode]) . ' L'; } }
+            $pdPlate = trim((string)($r['plate_no'] ?? '')); $pdTruck = null;
+            if ($pdPlate !== '') { $pdTruck = lt_truck_find($atwTrucks, $pdPlate, (string)($r['driver'] ?? '')) ?: (lt_trucks_by_plate($atwTrucks, $pdPlate)[0] ?? null); }
+            $pdUrl = $st === 'Approved' ? auth_create_url($r) : '';
+            $pdHay = strtolower(implode(' ', array_merge(
+                array_map(function ($c) { return (string)($c['control_no'] ?? ''); }, $pdCos),
+                array_map(function ($c) { return (string)($c['company_name'] ?? ''); }, $pdCos),
+                [$pdPlate, (string)($r['driver'] ?? ''), implode(' ', $pdProds), $st]))); ?>
+       <tr class="{!! $pdUrl !== '' ? 'pd-go' : '' !!}" data-hay="{{ $pdHay }}"@if ($pdUrl !== '') data-href="{{ $pdUrl }}"@endif>
+        <td>{!! implode('<br>', array_map(function ($c) { return h((string)($c['control_no'] ?? '')); }, $pdCos)) !!}</td>
+        <td>{!! implode('<br>', array_map(function ($c) { return h((string)($c['company_name'] ?? '') !== '' ? (string)$c['company_name'] : '-'); }, $pdCos)) !!}</td>
+        <td>{{ $pdPlate !== '' ? $pdPlate : '-' }}{!! $pdTruck ? lt_expiry_badge($pdTruck) : '' !!}</td>
+        <td>{{ trim((string)($r['driver'] ?? '')) !== '' ? $r['driver'] : '-' }}</td>
+        <td>{!! $pdProds ? implode('<br>', array_map('h', $pdProds)) : '-' !!}</td>
+        <td class="lt-total-volume">{{ auth_fmt_liters($r['total_volume'] ?? 0) }}</td>
+        <td>{{ !empty($r['pickup_date']) ? date('M d, Y', strtotime($r['pickup_date'])) : '-' }}</td>
+        <td><span class="lt-pd-pill {{ auth_status_class($st) }}">{{ $st }}</span></td>
+        <td style="white-space:nowrap">
+         @if ($st === 'Approved')<a class="lt-btn" href="{{ $pdUrl }}">OPEN</a>
+         @else<a class="lt-btn g" href="authority_requests.php?id={{ urlencode($r['id']) }}">REVIEW</a>@endif
+        </td></tr>
+      @endforeach
+     </table></div>
+     <div class="lt-msg ok" id="pdNone" hidden>No pending Authority to Withdraw matches your search.</div>
+     <script>
+     (function(){
+       var q=document.getElementById('pdSearch'),tb=document.getElementById('pdTable'),none=document.getElementById('pdNone');
+       if(!tb||!q) return;
+       var rows=[].slice.call(tb.querySelectorAll('tr[data-hay]'));
+       q.addEventListener('input',function(){var t=(q.value||'').trim().toLowerCase(),n=0;
+         rows.forEach(function(r){var ok=!t||r.getAttribute('data-hay').indexOf(t)>=0;r.style.display=ok?'':'none';if(ok)n++;});
+         none.hidden=n>0;});
+       tb.addEventListener('click',function(e){
+         if(e.target.closest('a,button')) return;
+         var r=e.target.closest('tr[data-href]'); if(r) location.href=r.getAttribute('data-href');
+       });
+     })();
+     </script>
+     @endif
+    @elseif ($tab === 'create')<?php $plateQ = lt_plate($_GET['plate'] ?? '');
         $driverQ = lt_text($_GET['driver'] ?? '');
         $trucks = lt_trucks_load();
 
-        /* ---- AUTHORITY MODE (admin only): the page was opened from an approved Authority to Withdraw. Nothing is created or deducted here;
+        /* ---- AUTHORITY MODE (Admin / Operator): the page was opened from an approved Authority to Withdraw. Nothing is created or deducted here;
            the ticket is only created when the Admin presses the create button, through the normal 'generate' action. ---- */
         $authReq = null; $authId = ''; $authTicketNo = 0; $authNoPlate = false; $authQ = '';
-        if (!empty($_GET['authority']) && app_is_admin()) {
+        if (!empty($_GET['authority']) && (app_is_admin() || app_is_operator())) {
             $authId = trim((string)$_GET['authority']);
             $authReq = auth_find(auth_load(), $authId);
             if (!$authReq) { echo '<div class="lt-msg err">Authority to Withdraw not found.</div>'; $authId = ''; }
@@ -386,6 +458,7 @@ window.addEventListener('load', function() {
       
        
       @endif
+      <a class="lt-btn g" style="margin-left:8px" href="{{ $self }}?tab=pending">&larr; BACK TO PENDING</a>
      </div>
      @if ($authNoPlate && $authTicketNo <= 0)
      <div class="lt-msg err">This Authority has no Plate Number. Please select or enter the correct truck before creating the Loading Ticket.</div>
@@ -512,6 +585,9 @@ window.addEventListener('load', function() {
     $aFits = false; $aAlloc = []; $aReq = [];
     if ($authReq) { [$aFits, $aAlloc] = auth_alloc_for_truck($authReq, lt_active($truck)); $aReq = auth_req_volumes($authReq); } ?>
      <hr><h3>CREATE LOADING TICKET</h3>
+     <?php $tkExp = lt_truck_expiry($truck); ?>@if ($tkExp['state'] === 'expired' || $tkExp['state'] === 'soon')
+     <div class="lt-msg {!! $tkExp['state'] === 'expired' ? 'err' : '' !!}" style="{!! $tkExp['state'] === 'soon' ? 'background:#fff3cd;border:1px solid #e0b84c;color:#6b5200' : '' !!}"><b>Truck {{ $truck['plate'] }} &mdash; {{ $tkExp['label'] }}.</b> The truck is flagged but can still be used for this ticket.</div>
+     @endif
      <form method="post" id="lt-form" target="_blank">
       <input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="generate"><input type="hidden" name="phase" value="{!! (int)tks_active_phase() !!}"><input type="hidden" name="plate" value="{{ $truck['plate'] }}"><?php if ($authReq) { echo '<input type="hidden" name="authority_id" value="' . h($authId) . '">'; } ?>
       <input type="hidden"
@@ -655,7 +731,19 @@ window.addEventListener('load', function() {
 @media(max-width:600px){.lt-driver-row{align-items:stretch!important}.lt-driver-row input{width:100%;max-width:100%}}
 </style>
 <script>(function(){function paint(s){s.classList.remove('pf-prod-r95','pf-prod-r91','pf-prod-diesel','pf-prod-ethanol','pf-prod-noload');var v=(s.value||'').trim().toUpperCase().replace(/\s+/g,' ');if(v==='R95'||v.indexOf('R95')===0)s.classList.add('pf-prod-r95');else if(v==='R91'||v.indexOf('R91')===0)s.classList.add('pf-prod-r91');else if(v==='ADO'||v==='DIESEL'||v.indexOf('BIODIESEL')>=0)s.classList.add('pf-prod-diesel');else if(v==='ETHANOL'||v==='ETH'||v.indexOf('ETHANOL')>=0)s.classList.add('pf-prod-ethanol');else if(v==='X'||v===''||v.indexOf('NO LOAD')>=0)s.classList.add('pf-prod-noload');}document.addEventListener('change',function(e){if(e.target&&e.target.matches('#lt-form .lt-product-select'))paint(e.target);});document.querySelectorAll('#lt-form .lt-product-select').forEach(paint);})();</script>
-@if ($authReq && !$aFits)<div class="lt-msg err" style="margin:6px 0">The Authority has no compartment allocation that fits truck {{ $truck['plate'] }}. Assign the products below; the loaded volume of each compartment is calculated exactly from the Authority (a compartment may be only partly filled).</div>@endif
+@if ($authReq)
+      <div style="margin:6px 0 10px;padding:12px 14px;border:1px solid #cfd9cc;border-radius:10px;background:rgba(255,255,255,.7)">
+       <b>REQUESTED PRODUCTS</b> <span style="color:#566;font-size:13px">&mdash; Authority {{ $authReq['control_no'] }}</span>
+       <table class="lt-t" style="margin:8px 0;max-width:420px"><tr><th>Product</th><th>Liters</th></tr>
+       @foreach (AUTH_PRODUCTS as $rpCode => $rpInfo)@if (($aReq[$rpCode] ?? 0) > 0)
+        <tr><td><b>{{ $rpInfo['name'] }}</b></td><td>{{ auth_fmt_liters($aReq[$rpCode]) }} L</td></tr>
+       @endif @endforeach
+        <tr><td><b>TOTAL</b></td><td><b>{{ auth_fmt_liters($authReq['total_volume']) }} L</b></td></tr></table>
+       <button type="button" class="lt-btn" id="autoAlloc">AUTO-ALLOCATE COMPARTMENTS</button>
+       <span style="margin-left:8px;font-size:13px;color:#566">or choose the product for each compartment below.</span>
+       <div id="allocMsg" style="margin-top:8px;font-size:13px;font-weight:700"></div>
+      </div>
+      @endif
       <table class="lt-t"><tr><th>Compartment</th><th>Capacity</th><th>Product</th><th>Remarks</th></tr>
       @foreach (lt_active($truck) as $i => $cap)<?php $aLocked = false; $aProd = $authReq ? ($aAlloc[$i]['p'] ?? 'X') : ''; $aVolI = ($authReq && isset($aAlloc[$i])) ? (int)$aAlloc[$i]['v'] : 0; ?>
        <tr><td><b>{!! $i !!}</b></td><td>{{ number_format($cap) }} L</td>
@@ -673,18 +761,43 @@ window.addEventListener('load', function() {
       @if ($authReq)
       <script>
       (function(){
-        var REQ={!! json_encode($aReq) !!}, sels=[].slice.call(document.querySelectorAll('#lt-form select[data-capacity]'));
-        /* Selected product controls the product label; the approved grand total is fixed.
-           A selected R91/ADO compartment remains that product even if its original line total was zero. */
+        var REQ={!! json_encode($aReq) !!}, CODES=['R95','R91','ADO'], sels=[].slice.call(document.querySelectorAll('#lt-form select[data-capacity]')),
+            msg=document.getElementById('allocMsg'), btn=document.getElementById('autoAlloc'), form=document.getElementById('lt-form'), problem='';
+        function fmt(n){return Number(n).toLocaleString('en-US');}
+        /* Same rule as the server: each compartment loads the product chosen for it, taking min(capacity, litres of THAT product still requested), in compartment order. */
         function realloc(){
-          var total=(REQ.R95||0)+(REQ.R91||0)+(REQ.ADO||0), rem=total;
-          sels.forEach(function(s){var cap=parseInt(s.getAttribute('data-capacity'),10)||0,p=s.value,a=0;
-            if(p && p!=='X' && rem>0){a=Math.min(cap,rem);rem-=a;}
+          var rem={}, bad=[], used=0, issues=[];
+          CODES.forEach(function(c){rem[c]=REQ[c]||0;});
+          sels.forEach(function(s){
+            var cap=parseInt(s.getAttribute('data-capacity'),10)||0, p=s.value, a=0;
+            if(p && p!=='X'){ used++; }
+            if(rem.hasOwnProperty(p)){ a=Math.min(cap,rem[p]); rem[p]-=a; if(a<1){ bad.push(s.getAttribute('data-n')); } }
+            else if(p && p!=='X'){ bad.push(s.getAttribute('data-n')); }
             s.setAttribute('data-cap',a);
           });
-          if(rem>0){sels.forEach(function(s){if(rem<=0)return;if(s.value==='X'){s.value='R95';var cap=parseInt(s.getAttribute('data-capacity'),10)||0,a=Math.min(cap,rem);s.setAttribute('data-cap',a);rem-=a;}});}
+          var tot=0,left=0; CODES.forEach(function(c){tot+=REQ[c]||0; left+=rem[c]; if(rem[c]>0){ issues.push(c+' is short by '+fmt(rem[c])+' L'); }});
+          if(bad.length){ issues.push('Compartment '+bad.join(', ')+' has no requested product left to load: set it to No Load'); }
+          problem = issues.join('. ');
+          if(msg){
+            if(!used && !issues.length){ msg.textContent=''; }
+            else if(!issues.length){ msg.style.color='#166534'; msg.textContent='\u2713 Allocation matches the requested products ('+fmt(tot)+' L).'; }
+            else { msg.style.color='#b91c1c'; msg.textContent=issues.join('. ')+'.'; }
+          }
         }
         sels.forEach(function(s){ s.addEventListener('change',realloc); });
+        function fire(){ sels.forEach(function(s){ s.dispatchEvent(new Event('change',{bubbles:true})); }); }
+        /* AUTO-ALLOCATE: products in order R95, R91, ADO; each takes the next free compartments until its requested litres are covered. Everything stays editable. */
+        if(btn){ btn.addEventListener('click',function(){
+          var manual=sels.some(function(s){ return s.value!==''; });
+          if(manual && !confirm('Replace the current compartment selections with the automatic allocation?')){ return; }
+          sels.forEach(function(s){ s.value='X'; });
+          CODES.forEach(function(c){
+            var left=REQ[c]||0;
+            sels.forEach(function(s){ if(left>0 && s.value==='X'){ s.value=c; left-=parseInt(s.getAttribute('data-capacity'),10)||0; } });
+          });
+          fire();
+        }); }
+        if(form){ form.addEventListener('submit',function(e){ realloc(); if(problem){ e.preventDefault(); alert('Ticket NOT created.\n\n'+problem+'.'); } }); }
         realloc();
       })();
       </script>
@@ -1141,7 +1254,7 @@ suggestCompartmentSealEnd(true);
     @else<?php $trucks = lt_trucks_load(); $sq = lt_plate($_GET['q'] ?? '');
         $edit = (string)($_GET['edit'] ?? '');
         $show = (string)($_GET['show'] ?? ''); $isNew = !empty($_GET['new']); ?>@if (($edit !== '' || $isNew) && $canManage)<?php $tr = $edit !== '' ? ($trucks[$edit] ?? null) : null; ?><?php if ($edit !== '' && !$tr) { echo '<div class="lt-msg err">Truck not found.</div>'; }
-            else { $tr = $tr ?: ['plate' => '', 'account' => '', 'hauler' => '', 'driver' => '', 'n' => 7, 'caps' => array_fill(1, 12, 0), 'status' => 'ACTIVE', 'seals' => '']; ?>
+            else { $tr = $tr ?: ['plate' => '', 'account' => '', 'hauler' => '', 'driver' => '', 'n' => 7, 'caps' => array_fill(1, 12, 0), 'status' => 'ACTIVE', 'seals' => '', 'expiry' => '']; ?>
      <h3>{!! $edit !== '' ? 'EDIT TRUCK' : 'ADD TRUCK' !!}</h3>
      <form method="post"><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_save"><input type="hidden" name="orig" value="{{ $edit }}">
       <div class="lt-grid">
@@ -1150,6 +1263,7 @@ suggestCompartmentSealEnd(true);
        <div><label>Hauler Name</label><input name="hauler" value="{{ $tr['hauler'] }}" required></div>
        <div class="lt-driver-list" style="grid-column:1/-1"><label>Driver Name(s)</label><div id="ltDriverFields"><div class="lt-driver-row"><input name="driver[]" value="{{ $tr['driver'] }}" maxlength="80" placeholder="Driver name" required></div></div><button type="button" class="lt-btn g" id="ltAddDriver">+ ADD DRIVER</button><small style="display:block;color:#64748b;margin-top:5px">Add every driver who may use this plate number. Driver names can change while the truck plate stays the same. Select the actual driver when creating each loading ticket.</small></div>
        <div><label>Seals</label><input name="seals" value="{{ $tr['seals'] }}" inputmode="numeric" maxlength="6"></div>
+       <div><label>Expiry Date <small>(optional)</small></label><input type="date" name="expiry_date" value="{{ $tr['expiry'] ?? '' }}"></div>
        <div><label>Number of Compartments</label><select name="n" id="tn"><?php for ($i = 1; $i <= 12; $i++) { echo '<option' . ($i === (int)$tr['n'] ? ' selected' : '') . '>' . $i . '</option>'; } ?></select></div>
        <div><label>Status</label><select name="status"><option{!! $tr['status'] === 'ACTIVE' ? ' selected' : '' !!}>ACTIVE</option><option{!! $tr['status'] === 'INACTIVE' ? ' selected' : '' !!}>INACTIVE</option></select></div>
       </div><h4>Compartment capacities (liters)</h4><div class="lt-grid">
@@ -1232,7 +1346,7 @@ suggestCompartmentSealEnd(true);
         continue;
     }
 } $cnt++; ?>
-      <tr><td>#{{ $cnt }}</td><td>{{ $tr['plate'] }}</td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{{ $tr['driver'] }}</td><td>{{ $tr['n'] }}</td><td>{{ trim((string)($tr['seals'] ?? '')) !== '' ? $tr['seals'] : '-' }}</td>
+      <tr><td>#{{ $cnt }}</td><td>{{ $tr['plate'] }}{!! lt_expiry_badge($tr) !!}</td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{{ $tr['driver'] }}</td><td>{{ $tr['n'] }}</td><td>{{ trim((string)($tr['seals'] ?? '')) !== '' ? $tr['seals'] : '-' }}</td>
        <td class="lt-total-volume">{{ number_format(array_sum(lt_active($tr)), 0, '.', ',') . ' L' }}</td><td>{{ $tr['status'] }}</td>
        <td class="lt-actions">
         <a class="lt-btn g"

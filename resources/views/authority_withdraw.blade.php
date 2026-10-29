@@ -79,7 +79,7 @@ button.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
 </style>
 
 <h2>{!! !empty($_GET['edit']) && $isNew ? "Edit Authority to Withdraw" : ($isNew ? "Create Authority to Withdraw" : "My Authority Requests") !!}</h2>
-<p style="margin:-10px 0 20px;color:#64748b;font-size:14px;line-height:1.6">{!! $isNew ? "Complete the request details, add the products and truck information, then submit it to Admin for review." : "Track your submissions, check review status, and open, edit, or print requests that are still eligible for changes." !!}</p>
+<p style="margin:-10px 0 20px;color:#64748b;font-size:14px;line-height:1.6">{!! $isNew ? "Complete the request details, add the products and truck information, then submit it for review. The compartment allocation is done by the Operator when the Loading Ticket is created." : "Track your submissions, check review status, and open, edit, or print requests that are still eligible for changes." !!}</p>
 @if ($isNew)<?php $old = $_SESSION['auth_old'] ?? []; unset($_SESSION['auth_old']); $fromPost = !empty($old);   /* true when a rejected submission is being restored */
     $editId = trim((string)($_GET['edit'] ?? ''));
     $editing = false;
@@ -91,8 +91,6 @@ button.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
             if (!$old) { $old = $candidate;
             $old['so_no'] = []; $old['volume'] = [];
             foreach (($candidate['products'] ?? []) as $pr) { $old['so_no'][$pr['code']] = $pr['so_no'] ?? ''; $old['volume'][$pr['code']] = $pr['volume'] ?? ''; }
-            $old['comp_product'] = []; $old['comp_cap'] = [];
-            foreach (($candidate['compartments'] ?? []) as $co) { $old['comp_product'][$co['n']] = $co['product'] ?? 'X'; $old['comp_cap'][$co['n']] = $co['capacity'] ?? ''; }
             $old['plate_no'] = $candidate['plate_no'] ?? ''; $old['driver'] = $candidate['driver'] ?? '';
             $old['hauling_company'] = $candidate['hauling_company'] ?? ''; $old['total_seals'] = $candidate['total_seals'] ?? '';
             $old['destination'] = $candidate['destination'] ?? '';
@@ -143,7 +141,7 @@ button.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
 <p style="margin:12px 0 0"><b>TOTAL: <span class="coTotal">0</span> L</b></p>
 </div>
 <?php return ob_get_clean(); };
-    $oldJs = ['driver' => (string)($old['driver'] ?? ''), 'comp_product' => (array)($old['comp_product'] ?? []), 'comp_cap' => (array)($old['comp_cap'] ?? [])]; ?>
+    $oldJs = ['driver' => (string)($old['driver'] ?? '')]; ?>
 <form method="post" enctype="multipart/form-data" id="authForm" autocomplete="off" novalidate>
 <style>
 #authForm input:not([type=file]),#authForm select{min-height:34px;height:34px;max-width:100%;padding:6px 9px;font-size:14px;border:1px solid #cbd5cb;border-radius:5px;box-sizing:border-box}
@@ -195,7 +193,7 @@ button.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
 <template id="coTpl"><?php echo $coPanel('__i__', $blankCo, true); ?></template>
 
 <div class="card"><h3>HAULING INFORMATION</h3><div class="grid">
- <div><label>Plate #</label><input name="plate_no" id="plate" list="plateList" maxlength="20" value="{!! $v('plate_no') !!}"><datalist id="plateList"><?php foreach ($plates as $pl) { echo '<option value="' . h($pl) . '">'; } ?></datalist></div>
+ <div><label>Plate # <span style="color:#b91c1c">*</span></label><input name="plate_no" id="plate" list="plateList" maxlength="20" required value="{!! $v('plate_no') !!}"><datalist id="plateList"><?php foreach ($plates as $pl) { echo '<option value="' . h($pl) . '">'; } ?></datalist></div>
  <div><label>Driver</label><select name="driver" id="driverSel" style="display:none" disabled></select><input name="driver" id="driverTxt" maxlength="80" value="{!! $v('driver') !!}"></div>
  <div><label>Hauling Company</label><input name="hauling_company" id="hauler" maxlength="80" value="{!! $v('hauling_company') !!}"></div>
  <div><label>Capacity (total, L)</label><input id="capTotal" readonly></div>
@@ -203,17 +201,6 @@ button.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
  <div><label>Destination</label><input name="destination" maxlength="80" value="{!! $v('destination') !!}"></div>
 </div>
 <div id="plateMsg" style="margin-top:8px"></div></div>
-
-<div class="card"><h3>COMPARTMENT ALLOCATION</h3>
-<p id="compHelp" style="font-size:12px;color:#555;margin-top:0"></p>
-<table class="at" id="compTable"><thead><tr><th>Compartment</th><th class="r">Capacity</th><th>Product</th><th class="r">Allocated Volume</th><th id="thDel" style="width:40px"></th></tr></thead><tbody></tbody></table>
-<button type="button" class="btn g sm" id="addComp" onclick="addManual()">+ ADD COMPARTMENT</button>
-<h4 style="margin:16px 0 4px">PRODUCT TOTALS</h4>
-<table class="at"><thead><tr><th>Product</th><th class="r">Requested</th><th class="r">Allocated</th><th class="r">Remaining</th></tr></thead><tbody id="sumBody"></tbody></table>
-<div id="allocMsg"></div>
-<h4 style="margin:16px 0 4px">COT# / REMARKS </h4>
-<div class="cot" id="cotPreview" style="min-height:22px"></div>
-</div>
 
 <div class="card"><h3>SUPPORTING DOCUMENTS (optional)</h3>
 <input type="file" name="docs[]" multiple accept=".pdf,.doc,.docx,.jpg,.jpeg,.png">
@@ -234,114 +221,62 @@ function fmt(n){return Number(n).toLocaleString('en-US');}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function pint(v){v=String(v).replace(/[, ]/g,'');return /^\d+$/.test(v)?parseInt(v,10):0;}
 function requested(){var r={};CODES.forEach(function(c){r[c]=0;});[].forEach.call(document.querySelectorAll('#coPanels .vol'),function(i){var c=i.getAttribute('data-code');if(c in r){r[c]+=pint(i.value);}});return r;}   /* all companies together: the truck is allocated for the total */
-/* same rule as the server: each compartment takes min(capacity, litres still to allocate) for its product, in compartment order */
-function compute(){
-  var req=requested(),remain={},cap={},zero={},errs=[],tot=0;
-  CODES.forEach(function(c){remain[c]=req[c];cap[c]=0;zero[c]=[];tot+=req[c];});
-  comps.forEach(function(x){x.alloc=0;if(x.prod&&x.prod!=='X'&&PRODS[x.prod]){cap[x.prod]+=x.cap;x.alloc=Math.min(x.cap,remain[x.prod]);remain[x.prod]-=x.alloc;if(x.alloc<=0){zero[x.prod].push(x);}}});
-  if(comps.length){
-    CODES.forEach(function(c){
-      if(req[c]===0&&cap[c]>0){errs.push(PRODS[c].name+' has no requested volume, but Compartment '+zero[c].map(function(z){return z.n;}).join(', ')+' is assigned to it. Set it to No Load.');}
-      else if(remain[c]>0){errs.push(PRODS[c].name+' requires '+fmt(req[c])+' L but only '+fmt(cap[c])+' L of compartment capacity has been assigned (short by '+fmt(remain[c])+' L).');}
-      else if(zero[c].length){var ex=0;zero[c].forEach(function(z){ex+=z.cap;});errs.push(PRODS[c].name+' is over-allocated by '+fmt(ex)+' L: Compartment '+zero[c].map(function(z){return z.n;}).join(', ')+' is not needed. Set it to No Load.');}
-    });
-  }
-  return {req:req,remain:remain,errs:errs,total:tot};
-}
 function render(){
-  var r=compute();
-  $('totalVol').textContent=fmt(r.total);
+  var r=requested(),tot=0;CODES.forEach(function(c){tot+=r[c];});
+  $('totalVol').textContent=fmt(tot);
   var cps=coPanels();
   cps.forEach(function(p){var t=0;[].forEach.call(p.querySelectorAll('.vol'),function(i){t+=pint(i.value);});var e=p.querySelector('.coTotal');if(e){e.textContent=fmt(t);}});
   $('allTotalWrap').style.display=cps.length>1?'':'none';
-  var rows='';CODES.forEach(function(c){var al=r.req[c]-r.remain[c];if(r.req[c]>0||al>0){rows+='<tr><td>'+esc(PRODS[c].name)+'</td><td class="r">'+fmt(r.req[c])+' L</td><td class="r">'+fmt(al)+' L</td><td class="r '+(comps.length&&r.remain[c]===0&&r.errs.length===0?'good':(comps.length?'bad':''))+'">'+fmt(r.remain[c])+' L</td></tr>';}});
-  $('sumBody').innerHTML=rows||'<tr><td colspan="4">Enter a product volume above.</td></tr>';
   var cs=0;comps.forEach(function(x){cs+=x.cap;});$('capTotal').value=cs>0?fmt(cs):'';
-  comps.forEach(function(x){var c=$('al'+x.n);if(c){c.textContent=(x.prod&&x.prod!=='X')?fmt(x.alloc)+' L':'-';}});
-  var cot=[];comps.forEach(function(x){if(x.prod&&x.prod!=='X'&&x.alloc>0){cot.push(x.n+'- '+fmt(x.alloc)+' L = '+PRODS[x.prod].label);}});
-  $('cotPreview').innerHTML=cot.length?cot.map(esc).join('<br>'):'<span style="color:#777"></span>';
-  $('allocMsg').innerHTML=r.errs.length?'<div class="msg err">'+r.errs.map(esc).join('<br>')+'</div>':(comps.length&&r.total>0?'<div class="msg ok">Allocation matches the requested volume: '+fmt(r.total)+' L.</div>':'');
-  return r;
 }
-function build(){
-  var tb=document.querySelector('#compTable tbody'),h='',manual=!truck;
-  comps.forEach(function(x){
-    var opts='<option value="X"'+(x.prod==='X'||!x.prod?' selected':'')+'>No Load</option>';
-    CODES.forEach(function(c){opts+='<option value="'+c+'"'+(x.prod===c?' selected':'')+'>'+esc(PRODS[c].name)+'</option>';});
-    h+='<tr><td><b>'+x.n+'</b></td><td class="r">'+(manual?'<input name="comp_cap['+x.n+']" data-n="'+x.n+'" class="capIn" inputmode="numeric" value="'+x.cap+'" style="text-align:right">':fmt(x.cap)+' L')+'</td>'
-      +'<td><select name="comp_product['+x.n+']" data-n="'+x.n+'" class="prodSel">'+opts+'</select></td><td class="r" id="al'+x.n+'">-</td>'
-      +'<td>'+(manual?'<button type="button" class="btn r sm" onclick="delManual('+x.n+')">&times;</button>':'')+'</td></tr>';
-  });
-  tb.innerHTML=h||'<tr><td colspan="5" style="color:#777">'+(truck?'This truck has no active compartments.':'No compartments entered.')+'</td></tr>';
-  $('thDel').style.display=manual?'':'none';$('addComp').style.display=manual?'':'none';
-  [].forEach.call(tb.querySelectorAll('.prodSel'),function(s){function paint(){s.classList.remove('pf-prod-r95','pf-prod-r91','pf-prod-diesel','pf-prod-ethanol','pf-prod-noload');var v=(s.value||'').trim().toUpperCase();if(v==='R95')s.classList.add('pf-prod-r95');else if(v==='R91')s.classList.add('pf-prod-r91');else if(v==='ADO')s.classList.add('pf-prod-diesel');else if(v==='ETHANOL')s.classList.add('pf-prod-ethanol');else if(v==='X'||!v)s.classList.add('pf-prod-noload');s.style.borderWidth='2px';s.style.borderStyle='solid';s.style.fontWeight='700';Array.prototype.forEach.call(s.options,function(o){o.style.fontWeight='700';o.style.backgroundColor='#fff';o.style.color='#111';});}function update(){paint();var n=+s.getAttribute('data-n');comps.forEach(function(x){if(x.n===n){x.prod=s.value;}});render();}paint();s.addEventListener('change',update);s.addEventListener('input',update);});
-  [].forEach.call(tb.querySelectorAll('.capIn'),function(i){i.oninput=function(){var n=+i.getAttribute('data-n');comps.forEach(function(x){if(x.n===n){x.cap=pint(i.value);}});render();};});
-  $('compHelp').textContent=truck?'Capacities come from the registered truck. Choose a product for each compartment you will load; the loaded volume is calculated automatically (a compartment may be only partly filled).'
-    :'No registered truck selected. Optional: enter each compartment\'s capacity and product. If you leave this empty the Admin will assign the compartments when the truck is known.';
-  render();
-}
-function addManual(){if(truck||comps.length>={!! (int)AUTH_MAX_COMPS !!}){return;}var n=comps.length?comps[comps.length-1].n+1:1;comps.push({n:n,cap:0,prod:'X',alloc:0});build();}
-function delManual(n){comps=comps.filter(function(x){return x.n!==n;});comps.forEach(function(x,i){x.n=i+1;});build();}
+/* Compartment allocation is done by the Operator on the Loading Ticket. comps only keeps the registered truck's capacities for the total Capacity field. */
+function build(){render();}
 function setLocked(on){
   $('hauler').readOnly = on;
 }
+/* an expired / soon-to-expire truck is only flagged; it can still be used */
+function expFlag(m){
+  if(!m||(m.exp_state!=='expired'&&m.exp_state!=='soon')){return '';}
+  var bad=m.exp_state==='expired';
+  return '<div class="warn" style="margin-top:8px;'+(bad?'background:#fde5e5;border-color:#e3a3a3;color:#7a1f1f':'')+'"><b>Truck '+esc(m.plate)+' '+esc(m.exp_label)+'.</b> You can still use this truck; please remind the owner to renew.</div>';
+}
 function applyTruck(m){
   truck=m;$('hauler').value=m.hauler;$('seals').value=m.seals;setLocked(true);
-  var keep={};comps.forEach(function(x){keep[x.n]=x.prod;});
-  comps=m.caps.map(function(c){var p=(OLD.comp_product&&OLD.comp_product[c.n])||keep[c.n]||'X';return {n:c.n,cap:c.cap,prod:p,alloc:0};});
+  comps=m.caps.map(function(c){return {n:c.n,cap:c.cap};});
   build();
 }
-function clearTruck(){if(truck){comps=[];$('hauler').value='';$('seals').value='';}truck=null;setLocked(false);$('driverSel').style.display='none';$('driverSel').disabled=true;$('driverTxt').style.display='';$('driverTxt').disabled=false;build();}
+function clearTruck(){if(truck){comps=[];$('hauler').value='';$('seals').value='';}truck=null;comps=[];setLocked(false);$('driverSel').style.display='none';$('driverSel').disabled=true;$('driverTxt').style.display='';$('driverTxt').disabled=false;build();}
 function lookup(){
   var pl=$('plate').value.trim(),msg=$('plateMsg');
   if(pl===''){msg.innerHTML='';clearTruck();return;}
   fetch('authority_withdraw.php?truck='+encodeURIComponent(pl),{credentials:'same-origin'}).then(function(r){return r.json();}).then(function(d){
     if(!d.found){
       clearTruck();
-      msg.innerHTML='<div class="warn">'+(d.inactive?'Truck is INACTIVE and cannot be loaded. ':'Truck/Plate Number not found. ')+'You may continue without a Plate Number, or enter a valid registered truck. <button type="button" class="btn g sm" onclick="noPlate()">CONTINUE WITHOUT A PLATE NUMBER</button></div>';
+      msg.innerHTML='<div class="warn">'+(d.inactive?'Truck is INACTIVE and cannot be loaded. ':'Truck/Plate Number not found. ')+'The Plate # is required: please enter a valid registered truck.</div>';
       return;
     }
     msg.innerHTML='';
     var sel=$('driverSel'),txt=$('driverTxt');txt.style.display='none';txt.disabled=true;sel.disabled=false;sel.style.display='';
     sel.innerHTML=d.matches.length>1?'<option value="">-- select driver --</option>':'';
     d.matches.forEach(function(m,i){var o=document.createElement('option');o.value=m.driver;o.textContent=m.driver;if(OLD.driver&&OLD.driver.toLowerCase()===m.driver.toLowerCase()){o.selected=true;}sel.appendChild(o);});
-    
-sel.onchange = function() {
-    var m = d.matches.filter(function(x) {
-        return x.driver === sel.value;
-    })[0];
-
-    if (!sel.value || !m) {
-        truck = null;
-        comps = [];
-        $('hauler').value = '';
-        $('seals').value = '';
-        setLocked(false);
-        build();
-
-        msg.innerHTML =
-            '<div class="warn">' +
-            'This plate has more than one driver on record. Select the driver.' +
-            '</div>';
+    sel.onchange = function() {
+      var m = d.matches.filter(function(x) { return x.driver === sel.value; })[0];
+      if (!sel.value || !m) {
+        truck = null; comps = [];
+        $('hauler').value = ''; $('seals').value = '';
+        setLocked(false); build();
+        msg.innerHTML = '<div class="warn">This plate has more than one driver on record. Select the driver.</div>';
         return;
-    }
-
-    applyTruck(m);
-
-    msg.innerHTML =
-        '<div style="background:#dcfce7;color:#166534;' +
-        'border:1px solid #86efac;padding:10px 14px;' +
-        'border-radius:8px;font-weight:700;">' +
-        '✓ Driver Selected: ' + esc(m.driver) +
-        '</div>';
-};
-    if(d.matches.length===1){applyTruck(d.matches[0]);}
-    else{var pre=d.matches.filter(function(x){return OLD.driver&&x.driver.toLowerCase()===OLD.driver.toLowerCase();})[0];if(pre){applyTruck(pre);}else{truck=null;comps=[];build();msg.innerHTML='<div class="warn">This plate has more than one driver on record. Select the driver.</div>';}}
-  }).catch(function(){msg.innerHTML='<div class="warn">Could not look up the truck. You can still submit; the server will check the plate.</div>';});
+      }
+      applyTruck(m);
+      msg.innerHTML = '<div style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:10px 14px;border-radius:8px;font-weight:700;">&#10003; Driver Selected: ' + esc(m.driver) + '</div>' + expFlag(m);
+    };
+    if(d.matches.length===1){applyTruck(d.matches[0]);msg.innerHTML=expFlag(d.matches[0]);}
+    else{var pre=d.matches.filter(function(x){return OLD.driver&&x.driver.toLowerCase()===OLD.driver.toLowerCase();})[0];if(pre){applyTruck(pre);msg.innerHTML=expFlag(pre);}else{truck=null;comps=[];build();msg.innerHTML='<div class="warn">This plate has more than one driver on record. Select the driver.</div>';}}
+  }).catch(function(){msg.innerHTML='<div class="warn">Could not look up the truck. The server will check the plate when you submit.</div>';});
 }
-function noPlate(){$('plate').value='';$('plateMsg').innerHTML='';clearTruck();}
-$('plate').addEventListener('change',function(){OLD.comp_product={};lookup();});
-$('plate').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();OLD.comp_product={};lookup();}});
+$('plate').addEventListener('change',function(){lookup();});
+$('plate').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();lookup();}});
 /* ===== Companies (tabs): each tab = one Header + Products ===== */
 var CO_MAX={!! (int)AUTH_MAX_COMPANIES !!}, coNext={!! (int)count($cos) !!}, coTried=false, coAsk=null, coLast=null, SOP={!! json_encode($soPrefix) !!};
 function pd(v){return parseInt(String(v).replace(/\D/g,''),10)||0;}
@@ -452,18 +387,13 @@ $('authForm').addEventListener('submit',function(e){
   coTried=true;var c=coCheck();
   if(c.msgs.length){e.preventDefault();coShow(c.first);alert(c.msgs.join('\n'));return;}   /* red tabs show where information is missing */
   coTabs();
-  var r=compute();
-  if(comps.length&&r.errs.length){e.preventDefault();alert(r.errs.join('\n'));}
+  if($('plate').value.trim()===''){e.preventDefault();alert('Plate # is required.');$('plate').focus();return;}
 });
 coTabs();
 (function(){
-  /* restore a rejected submission */
-  if(!$('plate').value.trim()){
-    var ks=Object.keys(OLD.comp_cap||{}).map(Number).sort(function(a,b){return a-b;});
-    ks.forEach(function(n){var c=pint(OLD.comp_cap[n]);if(c>0){comps.push({n:n,cap:c,prod:(OLD.comp_product&&OLD.comp_product[n])||'X',alloc:0});}});
-    comps.forEach(function(x,i){x.n=i+1;});
-    build();
-  } else { build(); lookup(); }
+  /* restore a rejected submission / editing */
+  build();
+  if($('plate').value.trim()){lookup();}
 })();
 </script>
 @else<?php $mine = array_values(array_filter(auth_load(), function ($it) use ($me) { return strtolower((string)($it['staff_user'] ?? '')) === strtolower($me); }));

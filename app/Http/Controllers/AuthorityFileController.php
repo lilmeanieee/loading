@@ -13,7 +13,7 @@ class AuthorityFileController extends LegacyController
         $this->boot();
         return $this->run($request, function () use ($request) {
             app_require_login();
-            if (!app_is_admin() && !app_is_staff()) { http_response_code(403); pf_exit('Not allowed.'); }
+            if (!app_is_admin() && !app_is_operator() && !app_is_staff()) { http_response_code(403); pf_exit('Not allowed.'); }
 
             $req = auth_find(auth_load(), (string)($_GET['id'] ?? ''));
             if (!$req || !auth_can_view($req)) { http_response_code(404); pf_exit('File not found.'); }

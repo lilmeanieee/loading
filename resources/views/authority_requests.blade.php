@@ -4,7 +4,7 @@
     $comps = $req['compartments'] ?? []; $tno = (int)($req['loading_ticket_no'] ?? 0); $cots = auth_cot_lines($req); ?>
 <h2>Authority to Withdraw {{ implode(', ', array_filter(array_column((array)($req['companies'] ?? [['control_no' => $req['control_no']]]), 'control_no'))) }} <span class="pill {{ auth_status_class($req['status']) }}">{{ $req['status'] }}</span></h2>
 @if ($noPlate && $pending)<div class="warn"><b>Warning:</b> there is no Plate Number recorded for this Authority to Withdraw. You can still approve it, but the Loading Ticket cannot be completed until the truck is known.</div>@endif
-@if (!empty($req['allocation_pending']) && $pending)<div class="warn"><b>Note:</b> no compartment allocation was entered by Staff. It can be assigned after approval, once the truck is chosen.</div>@endif
+@if ($pending)<div class="warn"><b>Note:</b> Staff do not allocate compartments. The Operator allocates the products per compartment when the Loading Ticket is created from this Authority.</div>@endif
 <div class="card"><div class="kv">
  <b>Control No.</b><span>{{ $req['control_no'] }}</span>
  <b>Staff</b><span>{{ $req['staff_name'] }} ({{ $req['staff_user'] }})</span>
@@ -46,6 +46,7 @@
 </tr>
 @endforeach
 <tr><th>&nbsp;</th><th>TOTAL</th><th>{{ auth_fmt_liters($req['total_volume']) }}</th></tr></table></div></div>
+@if ($comps || !empty($req['remarks']))
 <div class="card"><h3>COMPARTMENT ALLOCATION</h3>
 @if ($comps)
 <div style="overflow-x:auto"><table class="at"><tr><th>Compartment</th><th class="r">Capacity</th><th>Product</th><th class="r">Allocated Volume</th></tr>
@@ -56,7 +57,8 @@ $productStyle = ''; ?><tr><td>{!! (int)$c['number'] !!}</td><td class="r">{{ aut
 @elseif (!empty($req['remarks']))
 <p style="color:#555">This Authority was saved before compartment allocation existed (free-text COT lines).</p><div class="cot">
 <?php foreach ($req['remarks'] as $i => $r) { echo h(($i + 1) . '- ' . ($r['liters'] !== null ? auth_fmt_liters($r['liters']) . ' L = ' : '') . strtoupper((string)$r['text'])) . '<br>'; } ?></div>
-@else<p>No compartment allocation recorded yet.</p>@endif</div>
+@endif</div>
+@endif
 <div class="card"><h3>SUPPORTING DOCUMENTS</h3>
 <?php if (empty($req['documents'])) { echo '<p>No supporting document uploaded.</p>'; } else { foreach ($req['documents'] as $i => $dc) {
     $u = 'authority_file.php?id=' . urlencode($req['id']) . '&n=' . (int)$i; ?>
