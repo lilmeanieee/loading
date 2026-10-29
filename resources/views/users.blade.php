@@ -48,6 +48,7 @@
 .users-role-operator{color:#475569;background:#f1f5f9}
 .users-role-monitor{color:#9f1239;background:#ffe4e6}
 .users-role-analyst{color:#115e59;background:#ccfbf1}
+.users-role-developer{color:#7c2d12;background:#ffedd5}
 .users-actions{display:flex;align-items:center;gap:7px;white-space:nowrap}
 .users-empty{display:none;text-align:center;padding:32px 16px;color:#64748b;font-size:13px}
 .users-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:17px}
@@ -145,7 +146,8 @@
               <option value="staff"{!! ($u['role'] ?? '') === 'staff' ? ' selected' : '' !!}>Staff — Authority to Withdraw</option>
               <option value="monitoring_officer"{!! ($u['role'] ?? '') === 'monitoring_officer' ? ' selected' : '' !!}>Monitoring Officer — Dashboard, History and Messages</option>
               <option value="fuel_operations_analyst"{!! ($u['role'] ?? '') === 'fuel_operations_analyst' ? ' selected' : '' !!}>Fuel Operations Analyst — Dashboard, History, Messages and read-only Fuel Tank Loading Planner</option>
-              <option value="admin"{!! ($u['role'] ?? '') === 'admin' ? ' selected' : '' !!}>Administrator — Manage trucks and users</option>
+              <option value="admin"{!! ($u['role'] ?? '') === 'admin' ? ' selected' : '' !!}>Administrator — Manage trucks and users </option>
+                @if (app_is_developer_mode())<option value="developer"{!! ($u['role'] ?? '') === 'developer' ? ' selected' : '' !!}>Developer — Every page, plus the &ldquo;Viewing as&rdquo; role switcher</option>@endif
             </select>
             <div class="users-help" id="role-help">Choose only the access required for this person's responsibilities.</div>
           </div>
@@ -298,6 +300,7 @@
         <div class="users-search"><input id="users-search" type="search" placeholder="Search username, name, or email…" aria-label="Search users"></div>
         <select id="users-role-filter" class="users-filter" aria-label="Filter by role">
           <option value="">All roles</option><option value="admin">Administrator</option><option value="staff">Staff</option><option value="operator">Operator</option><option value="monitoring_officer">Monitoring Officer</option><option value="fuel_operations_analyst">Fuel Operations Analyst</option>
+          @if (app_is_developer_mode())<option value="developer">Developer</option>@endif
         </select>
         <select id="users-status-filter" class="users-filter" aria-label="Filter by status">
           <option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option>
@@ -308,7 +311,7 @@
       <table class="users-table" id="users-table">
         <thead><tr><th>User</th><th>Registered Email</th><th>Access Role</th><th>Account Status</th><th>Online Status</th><th>Actions</th></tr></thead>
         <tbody>
-        @foreach ($users as $k => $u)<?php $role = in_array(($u['role'] ?? ''), ['admin','staff','operator','monitoring_officer','fuel_operations_analyst'], true) ? $u['role'] : 'operator';
+        @foreach ($users as $k => $u)<?php $role = in_array(($u['role'] ?? ''), ['admin','staff','operator','monitoring_officer','fuel_operations_analyst', 'developer'], true) ? $u['role'] : 'operator';
             $status = (($u['status'] ?? 'ACTIVE') === 'INACTIVE') ? 'inactive' : 'active';
             $initial = strtoupper(substr(trim((string)($u['name'] ?: $u['username'])), 0, 1));
             $isSelf = $k === $currentUser; ?>
@@ -322,7 +325,7 @@
               </div>
             </td>
             <td>{!! h($u['email'] ?? '') ?: '<span style="color:#94a3b8">Not provided</span>' !!}</td>
-            <td><span class="users-pill {!! $role === 'admin' ? 'users-role-admin' : ($role === 'staff' ? 'users-role-staff' : ($role === 'fuel_operations_analyst' ? 'users-role-analyst' : ($role === 'monitoring_officer' ? 'users-role-monitor' : 'users-role-operator'))) !!}">{!! $role === 'admin' ? 'ADMINISTRATOR' : ($role === 'monitoring_officer' ? 'MONITORING OFFICER' : ($role === 'fuel_operations_analyst' ? 'FUEL OPERATIONS ANALYST' : strtoupper($role))) !!}</span></td>
+                       <td><span class="users-pill {!! ['admin' => 'users-role-admin', 'staff' => 'users-role-staff', 'fuel_operations_analyst' => 'users-role-analyst', 'monitoring_officer' => 'users-role-monitor', 'developer' => 'users-role-developer'][$role] ?? 'users-role-operator' !!}">{!! ['admin' => 'ADMINISTRATOR', 'monitoring_officer' => 'MONITORING OFFICER', 'fuel_operations_analyst' => 'FUEL OPERATIONS ANALYST', 'developer' => 'DEVELOPER'][$role] ?? strtoupper($role) !!}</span></td>
             <td><span class="users-pill {!! $status === 'active' ? 'users-active' : 'users-inactive' !!}">{!! strtoupper($status) !!}</span></td>
             <td><span class="users-pill {!! isset($onlineUsers[strtolower((string)$u['username'])]) ? 'users-online' : 'users-offline' !!} js-online-status" data-username="{{ strtolower((string)$u['username']) }}">{!! isset($onlineUsers[strtolower((string)$u['username'])]) ? 'ONLINE' : 'OFFLINE' !!}</span></td>
             <td><div class="users-actions">

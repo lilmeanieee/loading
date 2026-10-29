@@ -38,7 +38,7 @@ function app_init(): void {
     }
 }
 function app_users_load(): array {
-    $allowedRoles = ['admin', 'staff', 'operator', 'monitoring_officer', 'fuel_operations_analyst'];
+    $allowedRoles = ['admin', 'staff', 'operator', 'monitoring_officer', 'fuel_operations_analyst', 'developer'];
     $out=[];
     foreach (pafuel_db()->query("SELECT username,password_hash,role,full_name,email,status FROM users ORDER BY username") as $r) {
         $role = strtolower((string)$r['role']);
@@ -65,6 +65,8 @@ function app_login(array $u): void {
     $_SESSION['session_started_at'] = time();
     $_SESSION['last_activity'] = time();
     $_SESSION['app_csrf'] = bin2hex(random_bytes(32));
+        $_SESSION['app_csrf'] = bin2hex(random_bytes(32));
+    unset($_SESSION['view_as']);
     // Mark the account online immediately after authentication (including successful OTP).
     try {
         $db = pafuel_db();
@@ -74,17 +76,23 @@ function app_login(array $u): void {
     } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('PA FUEL presence login update: ' . $e->getMessage()); }
 }
 
-function app_is_admin(): bool { return ($_SESSION['role'] ?? '') === 'admin'; }
+/* ---- Developer role ---- */
+const APP_VIEW_AS_ROLES = ['admin', 'operator', 'staff', 'monitoring_officer', 'fuel_operations_analyst'];
+function app_is_real_developer(): bool { return ($_SESSION['real_role'] ?? '') === 'developer'; }
+function app_is_developer_mode(): bool { return ($_SESSION['role'] ?? '') === 'developer'; }
+function app_assignable_roles(): array { return array_merge(APP_VIEW_AS_ROLES, app_is_developer_mode() ? ['developer'] : []); }
+function app_is_admin(): bool { return in_array($_SESSION['role'] ?? '', ['admin', 'developer'], true); }
 function app_is_staff(): bool { return ($_SESSION['role'] ?? '') === 'staff'; }
 function app_is_monitoring_officer(): bool { return ($_SESSION['role'] ?? '') === 'monitoring_officer'; }
 function app_is_fuel_operations_analyst(): bool { return ($_SESSION['role'] ?? '') === 'fuel_operations_analyst'; }
 function app_is_readonly_monitor(): bool { return app_is_monitoring_officer() || app_is_fuel_operations_analyst(); }
 /* Staff and monitoring roles are restricted to an explicit allowlist on the server. */
-const APP_MONITORING_PAGES = ['dashboard.php', 'history.php', 'messages.php', 'account.php', 'logout.php', 'reauth.php', 'fuel_tank_loading_planner.php', 'scada.php'];
-const APP_ANALYST_PAGES = ['dashboard.php', 'history.php', 'messages.php', 'account.php', 'logout.php', 'reauth.php', 'fuel_tank_loading_planner.php', 'scada.php'];
+const APP_MONITORING_PAGES = ['dashboard.php', 'switch_role.php', 'history.php', 'messages.php', 'account.php', 'logout.php', 'reauth.php', 'fuel_tank_loading_planner.php', 'scada.php', 'scada_data.php', 'live_status.php'];
+const APP_ANALYST_PAGES = ['dashboard.php', 'switch_role.php', 'history.php', 'messages.php', 'account.php', 'logout.php', 'reauth.php', 'fuel_tank_loading_planner.php', 'scada.php', 'scada_data.php', 'live_status.php'];
 /* Staff may open ONLY these scripts (Authority to Withdraw, Change Password, Logout). Everything else is refused server-side. */
 const APP_STAFF_PAGES = [
     'dashboard.php',
+    'switch_role.php',
     'authority_withdraw.php',
     'authority_doc.php',
     'authority_file.php',
@@ -112,7 +120,11 @@ function app_require_login(): void {
     }
     $users = app_users_load(); $k = strtolower((string)$_SESSION['user_id']);
     if (!isset($users[$k]) || $users[$k]['status'] !== 'ACTIVE') { pf_session_destroy(); app_go('login.php'); }
-    $_SESSION['role'] = $users[$k]['role']; $_SESSION['name'] = $users[$k]['name']; $_SESSION['email'] = $users[$k]['email'] ?? '';
+        $_SESSION['real_role'] = $users[$k]['role'];
+    $viewAs = (string)($_SESSION['view_as'] ?? '');
+    $_SESSION['role'] = ($users[$k]['role'] === 'developer' && in_array($viewAs, APP_VIEW_AS_ROLES, true)) ? $viewAs : $users[$k]['role'];
+    if ($users[$k]['role'] !== 'developer') { unset($_SESSION['view_as']); }
+    $_SESSION['name'] = $users[$k]['name']; $_SESSION['email'] = $users[$k]['email'] ?? '';
     $currentPage = basename((string)(pf_script_name() ?? ''));
     if ($_SESSION['role'] === 'staff' && !in_array($currentPage, APP_STAFF_PAGES, true)) {
         app_go('authority_withdraw.php');   /* staff are confined to the Authority to Withdraw module */
@@ -132,7 +144,7 @@ function app_require_history_view(): void {
 }
 function app_require_staff(): void {
     app_require_login();
-    if (!app_is_staff()) { http_response_code(403); sec_audit('UNAUTHORIZED_ACCESS','FAILED'); pf_exit('Access denied.'); }
+    if (!app_is_staff() && !app_is_developer_mode())  { http_response_code(403); sec_audit('UNAUTHORIZED_ACCESS','FAILED'); pf_exit('Access denied.'); }
 }
 function app_require_admin(): void {
     app_require_login();
@@ -183,7 +195,13 @@ function pf_layout_data(string $title, string $active = ''): array {
     } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; }
         error_log('PA FUEL header unread count: '.$e->getMessage());
     }
-    if (app_is_staff()) {
+    if (app_is_developer_mode()) {
+        $navGroups = [
+            'Workspace'      => [['dashboard', 'dashboard.php', 'Dashboard'], ['ticket', 'loading_ticket.php', 'Loading Ticket']],
+            'Operations'     => [['planner', 'fuel_tank_loading_planner.php', 'Fuel Tank Loading'], ['scada', 'scada.php', 'SCADA Monitoring'], ['history', 'history.php', 'History'], ['authority_admin', 'authority_requests.php', 'Authority to Load', $pend], ['authority', 'authority_withdraw.php', 'Authority to Withdraw']],
+            'Administration' => [['users', 'users.php', 'Users', $regPend], ['audit', 'audit_log.php', 'Audit Log'], ['account', 'account.php', 'Change Password'], ['messages', 'messages.php', 'Messages']],
+        ];
+    } elseif (app_is_staff()) {
         $navGroups = [
             'Workspace'  => [['dashboard', 'dashboard.php', 'Dashboard']],
             'Operations' => [['authority', 'authority_withdraw.php', 'Authority to Withdraw']],
@@ -233,6 +251,12 @@ function pf_layout_data(string $title, string $active = ''): array {
     };
     $uName = (string)($_SESSION['name'] ?? '');
     $uInit = strtoupper(function_exists('mb_substr') ? mb_substr(trim($uName) ?: '?', 0, 1, 'UTF-8') : substr(trim($uName) ?: '?', 0, 1));
-    $uRole = app_is_admin() ? 'Administrator' : (app_is_staff() ? 'Staff' : (app_is_monitoring_officer() ? 'Monitoring Officer' : (app_is_fuel_operations_analyst() ? 'Fuel Operations Analyst' : 'Operator')));
-    return ['pfNavGroups' => $navGroups, 'pfSvg' => $svg, 'pfUName' => $uName, 'pfUInit' => $uInit, 'pfURole' => $uRole, 'pfUnreadMessages' => $pfUnreadMessages, 'pfDb' => $pfDb];
-}
+       $uRole = app_is_real_developer() ? 'Developer' : (app_is_admin() ? 'Administrator' : (app_is_staff() ? 'Staff' : (app_is_monitoring_officer() ? 'Monitoring Officer' : (app_is_fuel_operations_analyst() ? 'Fuel Operations Analyst' : 'Operator'))));
+        $pfViewAs = null;
+    if (app_is_real_developer()) {
+        $pfViewAs = ['current' => (string)($_SESSION['role'] ?? 'developer'), 'options' => [
+            'admin' => 'Administrator', 'operator' => 'Operator', 'staff' => 'Staff',
+            'monitoring_officer' => 'Monitoring Officer', 'fuel_operations_analyst' => 'Fuel Operations Analyst',
+        ]];
+    }
+    return ['pfViewAs' => $pfViewAs, 'pfNavGroups' => $navGroups, 'pfSvg' => $svg, 'pfUName' => $uName, 'pfUInit' => $uInit, 'pfURole' => $uRole, 'pfUnreadMessages' => $pfUnreadMessages, 'pfDb' => $pfDb];}

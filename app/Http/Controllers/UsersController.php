@@ -53,7 +53,7 @@ class UsersController extends LegacyController
                 if ($a === 'save') {
                     $orig = strtolower(trim((string)($_POST['orig'] ?? '')));
                     $un = app_clean((string)($_POST['username'] ?? ''), 30); $name = strtoupper(app_clean((string)($_POST['name'] ?? ''), 60));
-                    $role = (string)($_POST['role'] ?? ''); if (!in_array($role, ['admin', 'staff', 'operator', 'monitoring_officer', 'fuel_operations_analyst'], true)) { $role = 'operator'; }
+                    $role = (string)($_POST['role'] ?? ''); if (!in_array($role, app_assignable_roles(), true)) { $role = 'operator'; }
                     $status = (($_POST['status'] ?? '') === 'INACTIVE') ? 'INACTIVE' : 'ACTIVE';
                     $email = trim((string)($_POST['email'] ?? ''));
                     $pw = (string)($_POST['password'] ?? '');
@@ -61,7 +61,10 @@ class UsersController extends LegacyController
                         if (!preg_match('/^[A-Za-z0-9_.\-]{3,30}$/', $un)) { return 'Username must be 3-30 letters/numbers (._- allowed).'; }
                         if ($name === '') { return 'Full name is required.'; }
                         if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) { return 'Please enter a valid email address.'; }
-                        $users = app_users_load(); $k = strtolower($un); $oldRole = '';
+                        $users = app_users_load(); $k = strtolower($un); $oldRole = ''
+                        ;
+                        if ($orig !== '' && (($users[$orig]['role'] ?? '') === 'developer') && !app_is_developer_mode()) { return 'Access denied.'; }
+                        if ($orig !== '' && $orig === $me && (($users[$orig]['role'] ?? '') === 'developer') && $role !== 'developer') { return 'You cannot remove your own Developer role.'; }
                         if ($orig === '') {
                             if (isset($users[$k])) { return 'Username already exists.'; }
                             if (strlen($pw) < 6) { return 'Password must be at least 6 characters.'; }
@@ -86,6 +89,7 @@ class UsersController extends LegacyController
                     $res = app_users_locked(function () use ($k, $me) {
                         $users = app_users_load();
                         if (!isset($users[$k])) { return 'User not found.'; }
+                        if (($users[$k]['role'] ?? '') === 'developer' && !app_is_developer_mode()) { return 'Access denied.'; }
                         if ($k === $me) { return 'You cannot delete your own account.'; }
                         unset($users[$k]);
                         $admins = 0; foreach ($users as $x) { if ($x['role'] === 'admin' && $x['status'] === 'ACTIVE') { $admins++; } }
@@ -151,6 +155,7 @@ class UsersController extends LegacyController
                 app_go('users.php');
             }
             $users = app_users_load();
+            if (!app_is_developer_mode()) { $users = array_filter($users, fn ($u) => ($u['role'] ?? '') !== 'developer'); }
             $onlineUsers = [];
             try { $presenceStmt = pafuel_db()->query("SELECT LOWER(username) AS username FROM user_presence WHERE last_seen >= (NOW() - INTERVAL 120 SECOND)"); $onlineUsers = array_fill_keys(array_column($presenceStmt->fetchAll(PDO::FETCH_ASSOC), 'username'), true); } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $onlineUsers = []; }
             $edit = strtolower((string)($_GET['edit'] ?? ''));

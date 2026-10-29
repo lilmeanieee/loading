@@ -12,8 +12,8 @@
     const LT_LOGIN_KEYS   = ['user_id']; // any one set = logged in
     const LT_LOGIN_URL    = 'login.php';                                              // redirect if not logged in
     const LT_ROLE_KEY     = 'role';                                                   // $_SESSION key holding the role
-    const LT_MANAGE_ROLES = ['admin'];      // roles allowed to add/edit/delete trucks
-    const LT_PHASE_SWITCH_ROLES = ['admin']; // roles allowed to switch the active PHASE 1 / PHASE 2 (same rule as the Fuel Tank Loading Planner)
+    const LT_MANAGE_ROLES = ['admin', 'developer'];      // roles allowed to add/edit/delete trucks
+    const LT_PHASE_SWITCH_ROLES = ['admin', 'developer']; // roles allowed to switch the active PHASE 1 / PHASE 2 (same rule as the Fuel Tank Loading Planner)
     const LT_HEADER_FILE  = '';
     const LT_FOOTER_FILE  = '';
     const LT_START_NUMBER = 1;    // first ticket number if no tickets exist yet (tickets then continue from the latest)
@@ -699,40 +699,43 @@
         return $s;
     }
 
+    /** All <w:t> text runs of a paragraph, typed as DOMElement. */
+    function dr_runs(DOMElement $p, DOMXPath $xp): array {
+        $runs = [];
+        foreach ($xp->query('.//w:t', $p) as $node) {
+            if ($node instanceof DOMElement) { $runs[] = $node; }
+        }
+        return $runs;
+    }
+
+    /** Replace the text of one run and keep its spaces. */
+    function dr_write_run(DOMElement $t, string $value): void {
+        $t->nodeValue = '';
+        $t->appendChild($t->ownerDocument->createTextNode($value));
+        $t->setAttribute('xml:space', 'preserve');
+    }
+
     /** Replace ALL text in a paragraph with one value. Only safe for paragraphs whose entire text IS the placeholder (no other fixed wording mixed in via tabs). */
     function dr_set_whole_text(DOMElement $p, DOMXPath $xp, string $value): void {
-        $nodes = $xp->query('.//w:t', $p);
-        if ($nodes->length === 0) { return; }
-        $first = true;
-        foreach ($nodes as $t) {
-            if ($first) {
-                $t->nodeValue = '';
-                $t->appendChild($t->ownerDocument->createTextNode($value));
-                $t->setAttribute('xml:space', 'preserve');
-                $first = false;
-            } else {
-                $t->nodeValue = '';
-            }
+        $runs = dr_runs($p, $xp);
+        if (!$runs) { return; }
+        foreach ($runs as $i => $t) {
+            if ($i === 0) { dr_write_run($t, $value); } else { $t->nodeValue = ''; }
         }
     }
 
     /** Replace only the LAST <w:t> run in a paragraph (used when the value is the final trailing run, e.g. "SO#2026"). */
     function dr_set_last_text(DOMElement $p, DOMXPath $xp, string $value): void {
-        $nodes = $xp->query('.//w:t', $p);
-        if ($nodes->length === 0) { return; }
-        $last = $nodes->item($nodes->length - 1);
-        $last->nodeValue = '';
-        $last->appendChild($last->ownerDocument->createTextNode($value));
-        $last->setAttribute('xml:space', 'preserve');
+        $runs = dr_runs($p, $xp);
+        if (!$runs) { return; }
+        dr_write_run($runs[count($runs) - 1], $value);
     }
 
     /** Replace exactly the run whose current trimmed text matches $matchText, leaving every other run (including tabs used for alignment) untouched. */
     function dr_set_named_text(DOMElement $p, DOMXPath $xp, string $matchText, string $value): bool {
-        foreach ($xp->query('.//w:t', $p) as $t) {
+        foreach (dr_runs($p, $xp) as $t) {
             if (trim((string)$t->nodeValue) === $matchText) {
-                $t->nodeValue = '';
-                $t->appendChild($t->ownerDocument->createTextNode($value));
-                $t->setAttribute('xml:space', 'preserve');
+                dr_write_run($t, $value);
                 return true;
             }
         }
@@ -741,7 +744,7 @@
 
     /** A "<qty>LITERS<PRODUCT>" template line: merges the quantity runs and sets the trailing product-name run, keeping the LITERS run and all tab stops untouched. */
     function dr_set_product_line(DOMElement $p, DOMXPath $xp, string $qty, string $label): void {
-        $nodes = iterator_to_array($xp->query('.//w:t', $p));
+        $nodes = dr_runs($p, $xp);
         if (!$nodes) { return; }
 
         $litIdx = null;
@@ -750,25 +753,21 @@
 
         $first = true;
         for ($i = 0; $i < $litIdx; $i++) {
+            if (!isset($nodes[$i])) { break; }
             if ($first) {
-                $nodes[$i]->nodeValue = '';
-                $nodes[$i]->appendChild($nodes[$i]->ownerDocument->createTextNode(' ' . $qty));
-                $nodes[$i]->setAttribute('xml:space', 'preserve');
+                dr_write_run($nodes[$i], ' ' . $qty);
                 $first = false;
             } else {
                 $nodes[$i]->nodeValue = '';
             }
         }
 
-        $last = end($nodes);
-        $last->nodeValue = '';
-        $last->appendChild($last->ownerDocument->createTextNode($label));
-        $last->setAttribute('xml:space', 'preserve');
+        dr_write_run($nodes[count($nodes) - 1], $label);
     }
 
     /** "SEAL#: 13750-13766WC#" style line: merges only the digit/dash runs between the fixed "SEAL#:" and "WC#" labels. */
     function dr_set_seal_range(DOMElement $p, DOMXPath $xp, string $range): void {
-        $nodes = iterator_to_array($xp->query('.//w:t', $p));
+        $nodes = dr_runs($p, $xp);
         if (!$nodes) { return; }
 
         $prefixIdx = null; $suffixIdx = null;
@@ -785,9 +784,7 @@
         $first = true;
         for ($i = $startIdx; $i <= $endIdx; $i++) {
             if ($first) {
-                $nodes[$i]->nodeValue = '';
-                $nodes[$i]->appendChild($nodes[$i]->ownerDocument->createTextNode($range));
-                $nodes[$i]->setAttribute('xml:space', 'preserve');
+                dr_write_run($nodes[$i], $range);
                 $first = false;
             } else {
                 $nodes[$i]->nodeValue = '';
@@ -985,7 +982,7 @@ if ($candidateSo !== '') {
      * static text like "CME 3%" or "TAX PAID" - is left completely alone.
      */
     function wc_set_quantity_line(DOMElement $p, DOMXPath $xp, string $label, string $value): void {
-        $nodes = iterator_to_array($xp->query('.//w:t', $p));
+        $nodes = dr_runs($p, $xp);
         if (!$nodes) { return; }
 
         $labelEnd = wc_label_end_index($nodes, $label);
@@ -1002,9 +999,7 @@ if ($candidateSo !== '') {
         $first = true;
         for ($i = $start; $i <= $end; $i++) {
             if ($first) {
-                $nodes[$i]->nodeValue = '';
-                $nodes[$i]->appendChild($nodes[$i]->ownerDocument->createTextNode($value));
-                $nodes[$i]->setAttribute('xml:space', 'preserve');
+                dr_write_run($nodes[$i], $value);
                 $first = false;
             } else {
                 $nodes[$i]->nodeValue = '';
@@ -1021,7 +1016,7 @@ if ($candidateSo !== '') {
      * line stays exactly as printed.
      */
     function wc_clear_label(DOMElement $p, DOMXPath $xp, string $label): void {
-        $nodes = iterator_to_array($xp->query('.//w:t', $p));
+        $nodes = dr_runs($p, $xp);
         if (!$nodes) { return; }
 
         $labelEnd = wc_label_end_index($nodes, $label);
@@ -1034,7 +1029,7 @@ if ($candidateSo !== '') {
 
     /** Appends $suffix to the run whose trimmed text exactly matches $matchText (e.g. turns "DR#" into "DR# 123"), leaving every other run untouched. */
     function wc_append_after_run(DOMElement $p, DOMXPath $xp, string $matchText, string $suffix): bool {
-        foreach ($xp->query('.//w:t', $p) as $t) {
+        foreach (dr_runs($p, $xp) as $t) {
             if (trim((string)$t->nodeValue) === $matchText) {
                 $t->nodeValue = rtrim((string)$t->nodeValue) . $suffix;
                 $t->setAttribute('xml:space', 'preserve');
@@ -1142,10 +1137,9 @@ if ($candidateSo !== '') {
 
             } elseif (preg_match('/^(?:JAN\.?|FEB\.?|MAR\.?|APR\.?|MAY|JUNE?|JULY?|AUG\.?|SEPT?\.?|OCT\.?|NOV\.?|DEC\.?)\s+\d{1,2},\s*\d{4}$/i', $trim)) {
                 // The template already has a date line: replace its text rather than adding a duplicate date.
-                $dateNodes = iterator_to_array($xp->query('.//w:t', $p));
+                $dateNodes = dr_runs($p, $xp);
                 if ($dateNodes) {
-                    $dateNodes[0]->nodeValue = $wcDate;
-                    $dateNodes[0]->setAttribute('xml:space', 'preserve');
+                    dr_write_run($dateNodes[0], $wcDate);
                     for ($di = 1; $di < count($dateNodes); $di++) { $dateNodes[$di]->nodeValue = ''; }
                 }
             } elseif (strpos($trim, 'DIESEL') === 0) {
@@ -1184,4 +1178,3 @@ if ($candidateSo !== '') {
     require_once __DIR__ . '/tank_store.php';
     require_once __DIR__ . '/recent_load_store.php';
     /* LT_LIB_ONLY: authority_lib.php loads this file only for its functions (trucks, ticket build/save). Nothing below runs, nothing is rendered. */
-    
