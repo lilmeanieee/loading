@@ -314,7 +314,7 @@
             transform: none !important;
         }
     }
-    </style></head><body>
+    </style>@include('layouts.dialogs')</head><body>
   <div class="bar">
     Loading Ticket #{{ $t['no'] }} &nbsp;
 

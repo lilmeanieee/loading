@@ -22,7 +22,7 @@ table.pt{width:100%;border-collapse:collapse;font-size:16px;table-layout:fixed}
 .sig{display:flex;justify-content:space-between;margin-top:42px;font-size:16px}
 .sig div{width:44%}.sig .nm{margin-top:46px;text-align:center;min-height:22px}.sig .ln{border-top:1px solid #000;text-align:center;padding-top:2px}
 @media print{.sheet+.sheet{page-break-before:always;break-before:page;margin-top:0}body{background:#fff}.bar{display:none}.sheet{margin:0;box-shadow:none;width:auto;min-height:0}@page{size:A4;margin:8mm}}
-</style></head><body>
+</style>@include('layouts.dialogs')</head><body>
 <div class="bar"><button onclick="window.print()">PRINT</button><button id="pdfBtn" onclick="savePdf()">SAVE AS PDF</button><a href="{{ $back }}">BACK</a>
 <span>{{ implode(', ', array_column($cos, 'control_no')) }} &middot; {{ $req['status'] }}</span></div>
 

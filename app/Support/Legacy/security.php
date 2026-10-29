@@ -121,5 +121,31 @@ function sec_verify_otp(string $username,string $purpose,string $code): array {
     if(!hash_equals((string)$r['code_hash'],$calc)){ $db->prepare('UPDATE security_otp_challenges SET attempts=attempts+1 WHERE id=?')->execute([(int)$r['id']]);sec_record_failure('otp', $u.':'.sec_ip());sec_audit('OTP_FAILED','FAILED',$u,['purpose'=>$purpose]);$left=max(0,(int)$r['max_attempts']-(int)$r['attempts']-1);if($left<=0){$db->prepare('UPDATE security_otp_challenges SET used_at=NOW() WHERE id=?')->execute([(int)$r['id']]);return [false,'Too many incorrect attempts. Please request a new code.'];}return [false,'Incorrect verification code.'];}
     $db->prepare('UPDATE security_otp_challenges SET used_at=NOW() WHERE id=?')->execute([(int)$r['id']]);sec_record_success('otp',$u.':'.sec_ip());sec_audit($purpose==='login'?'OTP_SUCCESS':'SESSION_REAUTH','SUCCESS',$u,['purpose'=>$purpose]);return [true,''];
 }
-function sec_needs_reauth(): bool { if (sec_local_skip_otp()) { return false; } return !empty($_SESSION['user_id']) && (int)($_SESSION['security_verified_at']??0) < sec_now()-SEC_REAUTH_AFTER; }
+/* RE-VERIFICATION (emailed code) after SEC_REAUTH_AFTER seconds (1 hour) of INACTIVITY - not 1 hour after the last login/verification.
+   Activity = a real page request by the user, or a heartbeat the browser flags active=1 after the user moved / clicked / typed.
+   Background polling (live_status.php, user_presence.php, messages.php?unread, any fetch/XHR) is NOT activity, otherwise an idle open tab would never ask for the code. */
+function sec_is_poll(): bool {
+    $s = basename((string)(pf_script_name() ?? ''));
+    return in_array($s, ['live_status.php', 'user_presence.php'], true) || ($s === 'messages.php' && isset($_GET['unread']));
+}
+function sec_background_request(): bool {
+    if (sec_is_poll()) { return true; }
+    if (!empty($_SERVER['HTTP_X_REQUESTED_WITH'])) { return true; }
+    $dest = strtolower((string)($_SERVER['HTTP_SEC_FETCH_DEST'] ?? ''));   /* fetch()/XHR send "empty"; page navigations send "document" */
+    return $dest !== '' && !in_array($dest, ['document', 'iframe', 'frame'], true);
+}
+function sec_last_active(): int { return max((int)($_SESSION['reauth_last_active'] ?? 0), (int)($_SESSION['security_verified_at'] ?? 0)); }
+function sec_needs_reauth(): bool {
+    if (sec_local_skip_otp() || empty($_SESSION['user_id'])) { return false; }
+    $now = sec_now();
+    if (sec_last_active() < $now - SEC_REAUTH_AFTER) { return true; }            /* no activity for 1 hour */
+    if (!sec_background_request()) { $_SESSION['reauth_last_active'] = $now; }    /* real request: slide the 1-hour window */
+    return false;
+}
+/* Called when the browser reports real user activity (heartbeat with active=1). Never revives a window that has already expired. */
+function sec_touch_activity(): void {
+    if (empty($_SESSION['user_id'])) { return; }
+    $now = sec_now();
+    if (sec_last_active() >= $now - SEC_REAUTH_AFTER) { $_SESSION['reauth_last_active'] = $now; }
+}
 function sec_session_valid(): bool { $now=sec_now();if(empty($_SESSION['session_started_at']))$_SESSION['session_started_at']=$now;if($now-(int)($_SESSION['last_activity']??$now)>SEC_IDLE_TIMEOUT)return false;if($now-(int)$_SESSION['session_started_at']>SEC_ABSOLUTE_TIMEOUT)return false;$_SESSION['last_activity']=$now;return true; }

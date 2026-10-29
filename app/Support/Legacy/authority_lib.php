@@ -277,6 +277,10 @@ function auth_validate_form(array $post, array $items = []): array {
     $reqVol = ['R95' => 0, 'R91' => 0, 'ADO' => 0]; $total = 0; $companies = []; $seenCtl = []; $mergedSo = [];
     foreach ($raw as $ci => $c) {
         $lbl = $multi ? 'Company ' . ($ci + 1) . ': ' : '';
+        $cname = trim($str($c['company_name'] ?? '', 80));
+        if ($cname === '') { return [null, $lbl . 'Company Name is required.']; }
+        $caddr = trim($str($c['company_address'] ?? '', 100));
+        if ($caddr === '') { return [null, $lbl . 'Company Address is required.']; }
         $ctl = trim($str($c['control_no'] ?? '', 60));
         if ($ctl === '') { return [null, $lbl . 'Control No. is required.']; }
         if (preg_match('/^\d{4}-$/', $ctl)) { return [null, $lbl . 'Please type the control number after ' . $ctl . ' (e.g. ' . $ctl . '062).']; }
@@ -297,13 +301,14 @@ function auth_validate_form(array $post, array $items = []): array {
             if ($v < 1) { return [null, $lbl . 'Volume for ' . $info['name'] . ' must be a whole number greater than 0 (or leave it blank).']; }
             $sono = $str($so[$code] ?? '', 30);
             if (preg_match('/^SO\d{4}-\d{2}-$/i', $sono)) { $sono = ''; }   /* prefix only, no number typed */
+            if ($sono === '') { return [null, $lbl . 'S.O. No. is required for ' . $info['name'] . '.']; }
             $reqVol[$code] += $v; $coTotal += $v; $total += $v;
             if ($sono !== '' && !isset($mergedSo[$code])) { $mergedSo[$code] = $sono; }
             $rows[] = ['so_no' => $sono, 'product' => $info['full'], 'code' => $code, 'volume' => $v];
         }
         if (!$rows) { return [null, $lbl . 'Enter the requested volume for at least one product.']; }
         $companies[] = [
-            'company_name' => $str($c['company_name'] ?? '', 80), 'company_address' => $str($c['company_address'] ?? '', 100),
+            'company_name' => $cname, 'company_address' => $caddr,
             'pickup_date' => $pick, 'control_no' => $ctl, 'products' => $rows, 'total_volume' => $coTotal,
         ];
     }

@@ -116,6 +116,9 @@ function app_require_login(): void {
         $_SESSION=[]; if(true) pf_session_destroy(); app_go('login.php?expired=1');
     }
     if (sec_needs_reauth() && basename((string)(pf_script_name() ?? '')) !== 'reauth.php') {
+        if (sec_is_poll()) {   /* background polling must not redirect or email a code while nobody is at the screen */
+            http_response_code(401); header('Content-Type: application/json; charset=utf-8'); echo json_encode(['ok' => false, 'reauth' => true]); pf_exit();
+        }
         $_SESSION['reauth_return'] = basename((string)(pf_script_name() ?? 'dashboard.php')) . (!empty($_SERVER['QUERY_STRING']) ? '?' . $_SERVER['QUERY_STRING'] : '');
         app_go('reauth.php');
     }

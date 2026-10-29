@@ -128,15 +128,15 @@ button.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
         ob_start(); ?>
 <div class="co-panel" role="tabpanel" data-i="<?= $i ?>"<?= $on ? '' : ' hidden' ?>>
 <h3>HEADER</h3><div class="grid">
- <div><label>Company Name</label><input name="companies[<?= $i ?>][company_name]" maxlength="80" value="<?= $val('company_name') ?>"></div>
- <div><label>Company Address</label><input name="companies[<?= $i ?>][company_address]" maxlength="100" value="<?= $val('company_address') ?>"></div>
+ <div><label>Company Name *</label><input name="companies[<?= $i ?>][company_name]" maxlength="80" value="<?= $val('company_name') ?>"></div>
+ <div><label>Company Address *</label><input name="companies[<?= $i ?>][company_address]" maxlength="100" value="<?= $val('company_address') ?>"></div>
  <div><label>Date of Pick-up *</label><input type="date" name="companies[<?= $i ?>][pickup_date]" value="<?= $val('pickup_date') ?>"></div>
  <div><label>Control No. *</label><input name="companies[<?= $i ?>][control_no]" maxlength="30" placeholder="e.g. 2026-062" value="<?= $val('control_no') ?>"></div>
 </div>
 <h3 class="co-h2">PRODUCTS</h3>
 <p style="font-size:12px;color:#555;margin-top:0">Enter the requested volume only for the products you need. Leave the others blank.</p>
 <?php foreach (AUTH_PRODUCTS as $code => $info) { ?>
- <div class="rowline p"><div><b><?= h($info['full']) ?></b></div><input name="companies[<?= $i ?>][so_no][<?= h($code) ?>]" maxlength="30" placeholder="S.O. No. (e.g. <?= h($soPrefix) ?>123)" class="so-in" data-code="<?= h($code) ?>" value="<?= $pv($so, $code) ?>"><input name="companies[<?= $i ?>][volume][<?= h($code) ?>]" data-code="<?= h($code) ?>" class="vol" inputmode="numeric" placeholder="Total Volume Liters" value="<?= $pv($vol, $code) ?>"></div>
+ <div class="rowline p"><div><b><?= h($info['full']) ?></b></div><input name="companies[<?= $i ?>][so_no][<?= h($code) ?>]" maxlength="30" placeholder="S.O. No. * (e.g. <?= h($soPrefix) ?>123)" class="so-in" data-code="<?= h($code) ?>" value="<?= $pv($so, $code) ?>"><input name="companies[<?= $i ?>][volume][<?= h($code) ?>]" data-code="<?= h($code) ?>" class="vol" inputmode="numeric" placeholder="Total Volume Liters" value="<?= $pv($vol, $code) ?>"></div>
 <?php } ?>
 <p style="margin:12px 0 0"><b>TOTAL: <span class="coTotal">0</span> L</b></p>
 </div>
@@ -324,13 +324,26 @@ function coCheck(){
   var ps=coPanels(),msgs=[],first=null,cnt={};
   ps.forEach(function(p){var f=coField(p,'control_no'),v=f?f.value.trim().toLowerCase():'';if(v){cnt[v]=(cnt[v]||0)+1;}});
   ps.forEach(function(p,idx){
-    var miss=[],pk=coField(p,'pickup_date'),cn=coField(p,'control_no'),pv=pk?pk.value.trim():'',cv=cn?cn.value.trim():'',bPk=pv==='',bCn=false,bVol=true;
+    var miss=[],nm=coField(p,'company_name'),ad=coField(p,'company_address'),pk=coField(p,'pickup_date'),cn=coField(p,'control_no'),pv=pk?pk.value.trim():'',cv=cn?cn.value.trim():'',bNm=!(nm&&nm.value.trim()),bAd=!(ad&&ad.value.trim()),bPk=pv==='',bCn=false,bVol=true;
+    if(bNm){miss.push('Company Name is required.');}
+    if(bAd){miss.push('Company Address is required.');}
     if(bPk){miss.push('Date of Pick-up is required.');}
     if(cv===''){bCn=true;miss.push('Control No. is required.');}
     else if(/^\d{4}-$/.test(cv)){bCn=true;miss.push('Please type the control number after '+cv+'.');}
     else if(cnt[cv.toLowerCase()]>1){bCn=true;miss.push('Control No. '+cv+' is used by more than one company.');}
     [].forEach.call(p.querySelectorAll('.vol'),function(i){if(pd(i.value)>0){bVol=false;}});
     if(bVol){miss.push('Enter the requested volume for at least one product.');}
+      var bSo=[];
+    [].forEach.call(p.querySelectorAll('.rowline'),function(r){
+      var v=r.querySelector('input.vol'),s=r.querySelector('input.so-in');
+      if(!v||!s){return;}
+      var bad=pd(v.value)>0&&(s.value.trim()===''||/^SO\d{4}-\d{2}-$/i.test(s.value.trim()));   /* empty or only the SO2026-10- prefix */
+      s.classList.toggle('pf-bad',coTried&&bad);
+      if(bad){bSo.push(PRODS[v.getAttribute('data-code')].name);}
+    });
+    if(bSo.length){miss.push('S.O. No. is required for '+bSo.join(', ')+'.');}
+    if(nm){nm.classList.toggle('pf-bad',coTried&&bNm);}
+    if(ad){ad.classList.toggle('pf-bad',coTried&&bAd);}
     if(pk){pk.classList.toggle('pf-bad',coTried&&bPk);}
     if(cn){cn.classList.toggle('pf-bad',coTried&&bCn);}
     [].forEach.call(p.querySelectorAll('.vol'),function(i){i.classList.toggle('pf-bad',coTried&&bVol);});

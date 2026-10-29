@@ -186,7 +186,7 @@ body.pf-nav-lock{overflow:hidden}
 .side-view-sel{display:block;width:100%;padding:8px 10px;border:1px solid rgba(76,158,59,.38);border-radius:9px;background:#fff;color:#245b2b;font:600 13px/1.2 system-ui,'Segoe UI',Arial,sans-serif;cursor:pointer}
 .side-view-sel:focus{outline:2px solid rgba(76,158,59,.45);outline-offset:1px}
 @media(min-width:801px){.app.is-collapsed .side-view{display:none}}
-</style></head><body><div class="app"><script>try{if(localStorage.getItem('pfSideCollapsed')==='1')document.querySelector('.app').classList.add('is-collapsed')}catch(e){}</script><aside class="side" id="pfSide" aria-label="Main navigation">
+</style>@include('layouts.dialogs')</head><body><div class="app"><script>try{if(localStorage.getItem('pfSideCollapsed')==='1')document.querySelector('.app').classList.add('is-collapsed')}catch(e){}</script><aside class="side" id="pfSide" aria-label="Main navigation">
 <div class="side-leaf-drift" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
 <div class="side-brand"><img src="assets/logo.webp" alt="PA FUEL 118" width="64" height="82"><button type="button" class="side-collapse" id="pfCollapse" aria-label="Collapse sidebar" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button></div>
 <nav class="side-nav" aria-label="Primary">
@@ -259,19 +259,22 @@ tips();})();</script>
 <script>
 /* Keep a short-lived heartbeat so User Management can show who is actually online. */
 (function(){
-  var busy=false;
+  var busy=false,active=false;
+  /* real user activity (not background polling) keeps the 1-hour inactivity window alive on the server */
+  ['mousemove','mousedown','keydown','scroll','touchstart','click'].forEach(function(ev){document.addEventListener(ev,function(){active=true;},{passive:true,capture:true});});
   function heartbeat(){
     if(busy) return;
     busy=true;
+    var wasActive=active; active=false;
     var page=(location.pathname.split('/').pop() || 'dashboard.php').slice(0,120);
-    fetch('user_presence.php',{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},body:'page='+encodeURIComponent(page)})
+    fetch('user_presence.php',{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},body:'page='+encodeURIComponent(page)+(wasActive?'&active=1':'')})
       .then(function(r){if(r.status===401){location.href='login.php?expired=1';}})
       .catch(function(){})
       .then(function(){busy=false;});
   }
   heartbeat();
   setInterval(heartbeat,20000);
-  document.addEventListener('visibilitychange',function(){if(!document.hidden) heartbeat();});
+  document.addEventListener('visibilitychange',function(){if(!document.hidden){active=true;heartbeat();}});
 })();
 </script>
 <script>
