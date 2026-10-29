@@ -118,6 +118,7 @@ class AuthorityWithdrawController extends LegacyController
                         $items[] = $d; auth_save($items); return implode(', ', array_column($d['companies'], 'control_no'));
                     });
                 } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; }
+                    \Illuminate\Support\Facades\Log::error('PA FUEL authority save failed', ['message' => $e->getMessage(), 'where' => $e->getFile() . ':' . $e->getLine()]);
                     foreach ($stored as $s) { @unlink(AUTH_UPLOAD_DIR . '/' . $s['stored']); }
                     $_SESSION['auth_old'] = $_POST;
                     app_flash(strpos($e->getMessage(), 'DUP:') === 0 ? 'Control No. ' . substr($e->getMessage(), 4) . ' already exists. Please enter a different Control No.' : 'Could not save the request. Please try again.', 'err');
