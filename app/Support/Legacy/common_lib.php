@@ -210,6 +210,7 @@ function pf_layout_data(string $title, string $active = ''): array {
         $navGroups = [
             'Workspace'      => [['dashboard', 'dashboard.php', 'Dashboard'], ['ticket', 'loading_ticket.php', 'Loading Ticket']],
             'Operations'     => [['planner', 'fuel_tank_loading_planner.php', 'Fuel Tank Loading'], ['scada', 'scada.php', 'SCADA Monitoring'], ['history', 'history.php', 'History'], ['authority_admin', 'authority_requests.php', 'Authority to Load', $pend], ['authority', 'authority_withdraw.php', 'Authority to Withdraw']],
+            'TMR'            => [['tmr', 'tmr.php#tmr', 'TMR Dashboard'], ['tmr_tanks', 'tmr.php#tmr-tanks', 'Sounding & Movement'], ['tmr_log', 'tmr.php#tmr-log', 'Tank Log'], ['tmr_report', 'tmr.php#tmr-report', 'TMR Report']],
             'Administration' => [['users', 'users.php', 'Users', $regPend], ['audit', 'audit_log.php', 'Audit Log'], ['account', 'account.php', 'Change Password'], ['messages', 'messages.php', 'Messages']],
         ];
     } elseif (app_is_staff()) {
@@ -234,6 +235,7 @@ function pf_layout_data(string $title, string $active = ''): array {
         $navGroups = [
             'Workspace'      => [['dashboard', 'dashboard.php', 'Dashboard'], ['ticket', 'loading_ticket.php', 'Loading Ticket']],
             'Operations'     => [['planner', 'fuel_tank_loading_planner.php', 'Fuel Tank Loading'], ['scada', 'scada.php', 'SCADA Monitoring'], ['history', 'history.php', 'History'], ['authority_admin', 'authority_requests.php', 'Authority to Load', $pend]],
+            'TMR'            => [['tmr', 'tmr.php#tmr', 'TMR Dashboard'], ['tmr_tanks', 'tmr.php#tmr-tanks', 'Sounding & Movement'], ['tmr_log', 'tmr.php#tmr-log', 'Tank Log'], ['tmr_report', 'tmr.php#tmr-report', 'TMR Report']],
             'Administration' => [['users', 'users.php', 'Users', $regPend], ['audit', 'audit_log.php', 'Audit Log'], ['account', 'account.php', 'Change Password'], ['messages', 'messages.php', 'Messages']],
         ];
     } else {
@@ -254,6 +256,10 @@ function pf_layout_data(string $title, string $active = ''): array {
         'audit'     => '<path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
         'account'   => '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
         'messages'  => '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+        'tmr'        => '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+        'tmr_tanks'  => '<path d="M5 6c0-1.7 3.1-3 7-3s7 1.3 7 3v12c0 1.7-3.1 3-7 3s-7-1.3-7-3z"/><path d="M5 6c0 1.7 3.1 3 7 3s7-1.3 7-3"/><path d="M12 12v5m0 0-2-2m2 2 2-2"/>',
+        'tmr_log'    => '<path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
+        'tmr_report' => '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>',
         'logout'    => '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
     ];
     $svg = function (string $k) use ($icons): string {

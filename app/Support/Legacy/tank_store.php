@@ -35,7 +35,7 @@ require_once __DIR__ . '/common_lib.php';
 
 /* !! Capacity of source tanks 22-25 was not provided - adjust these four numbers to the real tank capacities. */
 if (!defined('TKS_SRC_CAPACITY_22')) define('TKS_SRC_CAPACITY_22', 1134613);
-if (!defined('TKS_SRC_CAPACITY_23')) define('TKS_SRC_CAPACITY_23', 121569);
+if (!defined('TKS_SRC_CAPACITY_23')) define('TKS_SRC_CAPACITY_23', 121586);
 if (!defined('TKS_SRC_CAPACITY_24')) define('TKS_SRC_CAPACITY_24', 121780);
 if (!defined('TKS_SRC_CAPACITY_25')) define('TKS_SRC_CAPACITY_25', 121746);
 
@@ -80,8 +80,9 @@ function tks_p1_tank_numbers(): array { return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1
 /* !! Capacities of the Phase 1 tanks were not provided - set the real tank capacities (litres) here.
    They are used for the "cannot exceed tank capacity" check, the Unpumpable % and the 20% LOW VOLUME status. */
 function tks_p1_capacities(): array {
-    return [1 => 2500000, 2 => 2500000, 3 => 2500000, 4 => 2500000, 5 => 2500000, 6 => 2500000, 7 => 2500000, 8 => 2500000,
-            9 => 2500000, 10 => 2500000, 11 => 2500000, 12 => 2500000, 13 => 2500000, 16 => 2500000];
+    /* Real capacities from the tank calibration certificates (same numbers the TMR uses). */
+    return [1 => 2062731, 2 => 2074159, 3 => 2075011, 4 => 2063107, 5 => 1573191, 6 => 1568478, 7 => 1573940, 8 => 1575868,
+            9 => 1568574, 10 => 430514, 11 => 429695, 12 => 430996, 13 => 431623, 16 => 33531];
 }
 /* Which physical tanks may serve each Phase 1 group. Tank 9 is listed under ALL FOUR groups, but is only offered for the group that
    matches its current role (see tks_p1_options), so it can never be selected for two groups. */

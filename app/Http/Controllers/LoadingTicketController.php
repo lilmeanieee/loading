@@ -133,7 +133,11 @@ class LoadingTicketController extends LegacyController
                                 $saved = lt_save_ticket($tk, $reqNo);
                                 if (isset($saved['error'])) { return ['save_error' => $saved['error']]; }
                                 $applyErr = '';
-                                try { tks_apply_locked((int)$saved['no'], $plan['deduct'], (int)$plan['phase']); }
+                                try {
+                                    $applied = tks_apply_locked((int)$saved['no'], $plan['deduct'], (int)$plan['phase']);
+                                    /* TMR: the dispatch writes itself into the Tank Movement Report (one SALES row per tank that gave fuel). Never blocks the ticket. */
+                                    if ($applied === 'applied') { require_once app_path('Support/Legacy/tmr_lib.php'); tmr_record_ticket((int)$saved['no'], (array)$plan['deduct'], $tk); }
+                                }
                                 catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $applyErr = 'The tank update could not be completed.'; error_log('PA FUEL tank update: '.$e->getMessage()); }
                                 return ['saved' => $saved, 'plan' => $plan, 'apply_error' => $applyErr];
                             };
@@ -228,6 +232,7 @@ class LoadingTicketController extends LegacyController
                                 return lt_locked(function () use ($ticketNo) {
                                     $loc=lt_ticket_locate($ticketNo); if(!$loc)return ['err'=>'Loading ticket #'.$ticketNo.' was not found (it may already be deleted). No tank volumes were changed.'];
                                     $rev=tks_reverse_locked($ticketNo);
+                                    if(!empty($rev['reversed'])){ require_once app_path('Support/Legacy/tmr_lib.php'); tmr_void_ticket($ticketNo); }   /* TMR: the tank litres are back, so the SALES rows leave the book */
                                     /* Delete the actual ticket row.  Recent-load history is a secondary display store and must NEVER be allowed to make a valid ticket deletion fail. */
                                     $db=pafuel_db();
                                     $db->beginTransaction();
@@ -488,15 +493,8 @@ class LoadingTicketController extends LegacyController
 
                     $downloadName = 'DR 2026 - Loading Ticket ' . $no . '.docx';
 
-                    header('Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-                    header('Content-Disposition: attachment; filename="' . $downloadName . '"');
-                    header('Content-Length: ' . filesize($tmpFile));
-                    header('Cache-Control: private, max-age=0, must-revalidate');
-                    header('X-Content-Type-Options: nosniff');
-
-                    readfile($tmpFile);
-                    @unlink($tmpFile);
-                    pf_exit();
+                    /* Sent as a real file download (not echoed through the page buffer) so the .docx arrives byte-for-byte intact. */
+                    return response()->download($tmpFile, $downloadName, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Cache-Control' => 'private, max-age=0, must-revalidate', 'X-Content-Type-Options' => 'nosniff'])->deleteFileAfterSend(true);
                 }
 
                 /* ===== WC (Withdrawal Certificate) Word document ======================= */
@@ -514,15 +512,8 @@ class LoadingTicketController extends LegacyController
 
                     $downloadName = 'WC - Loading Ticket ' . $no . '.docx';
 
-                    header('Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-                    header('Content-Disposition: attachment; filename="' . $downloadName . '"');
-                    header('Content-Length: ' . filesize($tmpFile));
-                    header('Cache-Control: private, max-age=0, must-revalidate');
-                    header('X-Content-Type-Options: nosniff');
-
-                    readfile($tmpFile);
-                    @unlink($tmpFile);
-                    pf_exit();
+                    /* Sent as a real file download (not echoed through the page buffer) so the .docx arrives byte-for-byte intact. */
+                    return response()->download($tmpFile, $downloadName, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Cache-Control' => 'private, max-age=0, must-revalidate', 'X-Content-Type-Options' => 'nosniff'])->deleteFileAfterSend(true);
                 }
 
                 /* ===== Ticket preview / print page (standalone A4 document) =========== */

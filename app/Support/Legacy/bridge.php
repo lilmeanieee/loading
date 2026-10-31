@@ -33,6 +33,10 @@ function pf_bridge_begin(\Illuminate\Http\Request $request): void
         return true;
     });
     $GLOBALS['__pf']['eh'] = true;
+    /* Throw away anything already sitting in PHP's output buffers (stray text/whitespace/warnings printed before this point).
+       Left in place it is sent IN FRONT of the page, which is harmless for HTML but makes .docx / .xlsx downloads unreadable
+       ("file is corrupt"), because those are ZIP files that must start exactly with the bytes "PK". */
+    while (ob_get_level() > 0) { @ob_end_clean(); }
     ob_start();
     $GLOBALS['__pf']['ob'] = ob_get_level();
 }

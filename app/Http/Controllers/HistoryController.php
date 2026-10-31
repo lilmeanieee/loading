@@ -236,71 +236,19 @@ class HistoryController extends LegacyController
                 $exportTotals = $summary;
                 $exportTotalLabel = $totalRowLabel;
                 $phaseSuffix = $phaseView === 'all' ? '_ALL' : '_PHASE' . $phaseView;
-                $filename = 'Loading_History_' . $fileScope . $phaseSuffix . '.xls';   /* fileScope is built only from a validated date / month or the fixed words OVERALL / SEARCH */
+                $filename = 'Loading_History_' . $fileScope . $phaseSuffix . '.xlsx';   /* fileScope is built only from a validated date / month or the fixed words OVERALL / SEARCH */
 
-                header('Content-Type: application/vnd.ms-excel; charset=UTF-8');
-                header('Content-Disposition: attachment; filename="' . $filename . '"');
-                header('Pragma: no-cache');
-                header('Expires: 0');
-
-                echo "\xEF\xBB\xBF";
-
-                echo '<table border="1">';
-
-                echo '<tr>';
-                echo '<th>Ticket</th>';
-                echo '<th>Phase</th>';
-                echo '<th>Date</th>';
-                echo '<th>Time</th>';
-                echo '<th>Plate No.</th>';
-                echo '<th>Driver</th>';
-                echo '<th>Account</th>';
-                echo '<th>Hauler</th>';
-                echo '<th>R91</th>';
-                echo '<th>R95</th>';
-                echo '<th>Biodiesel</th>';
-                echo '<th>Ethanol</th>';
-                echo '<th>Total L</th>';
-                echo '<th>Prepared By</th>';
-                echo '</tr>';
-
+                /* A real .xlsx workbook (the old HTML-table ".xls" was rejected or flagged as corrupted by Excel). */
+                require_once app_path('Support/Legacy/xlsx_writer.php');
+                $xrows = [['Ticket', 'Phase', 'Date', 'Time', 'Plate No.', 'Driver', 'Account', 'Hauler', 'R91', 'R95', 'Biodiesel', 'Ethanol', 'Total L', 'Prepared By']];
                 foreach ($exportRows as $r) {
-
-                    echo '<tr>';
-
-                    echo '<td>' . htmlspecialchars($r['no'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-                    echo '<td>' . htmlspecialchars(hr_phase_text($r), ENT_QUOTES, 'UTF-8') . '</td>';
-                    echo '<td>' . htmlspecialchars(hr_date($r['date'] ?? ''), ENT_QUOTES, 'UTF-8') . '</td>';
-                    echo '<td>' . htmlspecialchars(hr_time($r), ENT_QUOTES, 'UTF-8') . '</td>';
-                    echo '<td>' . htmlspecialchars($r['plate'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-                    echo '<td>' . htmlspecialchars($r['driver'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-                    echo '<td>' . htmlspecialchars($r['account'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-                    echo '<td>' . htmlspecialchars($r['hauler'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-
-                    echo '<td>' . (int)($r['_r91'] ?? 0) . '</td>';
-                    echo '<td>' . (int)($r['_r95'] ?? 0) . '</td>';
-                    echo '<td>' . (int)($r['_ado'] ?? 0) . '</td>';
-                    echo '<td>' . (int)($r['_ethanol'] ?? 0) . '</td>';
-                    echo '<td>' . (int)($r['_total'] ?? 0) . '</td>';
-
-                    echo '<td>' . htmlspecialchars($r['prepared_by'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-
-                    echo '</tr>';
+                    $xrows[] = [(string)($r['no'] ?? ''), hr_phase_text($r), hr_date($r['date'] ?? ''), hr_time($r), (string)($r['plate'] ?? ''), (string)($r['driver'] ?? ''),
+                                (string)($r['account'] ?? ''), (string)($r['hauler'] ?? ''), (int)($r['_r91'] ?? 0), (int)($r['_r95'] ?? 0), (int)($r['_ado'] ?? 0),
+                                (int)($r['_ethanol'] ?? 0), (int)($r['_total'] ?? 0), (string)($r['prepared_by'] ?? '')];
                 }
-
-                echo '<tr>';
-                echo '<th colspan="8">' . htmlspecialchars($exportTotalLabel . ' (' . $phaseViewLabel . ')', ENT_QUOTES, 'UTF-8') . '</th>';
-                echo '<th>' . (int)$exportTotals['R91'] . '</th>';
-                echo '<th>' . (int)$exportTotals['R95'] . '</th>';
-                echo '<th>' . (int)$exportTotals['ADO'] . '</th>';
-                echo '<th>' . (int)$exportTotals['ETHANOL'] . '</th>';
-                echo '<th>' . (int)$exportTotals['total'] . '</th>';
-                echo '<th></th>';
-                echo '</tr>';
-
-                echo '</table>';
-
-                pf_exit();
+                $xrows[] = [$exportTotalLabel . ' (' . $phaseViewLabel . ')', '', '', '', '', '', '', '', (int)$exportTotals['R91'], (int)$exportTotals['R95'], (int)$exportTotals['ADO'], (int)$exportTotals['ETHANOL'], (int)$exportTotals['total'], ''];
+                $xfile = pf_xlsx_build($xrows, 'Loading History', 1, [10, 9, 13, 9, 13, 20, 20, 20, 10, 10, 10, 10, 11, 18]);
+                return response()->download($xfile, $filename, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Cache-Control' => 'no-store'])->deleteFileAfterSend(true);
             }
             return $this->page('history', get_defined_vars(), 'History', 'history');
         });

@@ -1,0 +1,765 @@
+(function(){
+'use strict';
+/* =====================================================================
+   0. CALIBRATION TABLES  (dip in mm -> liters, one value every 10 mm, side hatch, at 30 C steel)
+   Source: the tank run sheets (Excel). They match the certified PDF tables exactly.
+   ===================================================================== */
+
+/* =====================================================================
+   1. MATH  (same rules as the Excel TMR: VCF Table 54B, book, actual, GL)
+   ===================================================================== */
+/* Table 54B, same constants and rounding as the hidden T54B sheets of the TMR. */
+const BAND54 = [[500, 346.4228, 0.4388, 0], [770.9, 346.4228, 0.4388, 0], [771, 2680.3206, -0.00336312, 1], [786.9, 2680.3206, -0.00336312, 1], [787, 594.5418, 0, 0], [838.4, 594.5418, 0, 0], [838.5, 186.9696, 0.4862, 0], [1075, 186.9696, 0.4862, 0]];
+function vcf(density, tempC) {
+  const H = Math.round((density / 2) * 1000) * 2, C = Math.floor(tempC * 4 + 0.5) / 4 - 15;
+  let row = BAND54[0]; for (const b of BAND54) { if (b[0] <= H) row = b; }
+  const R = row[3] ? row[1] / (H * H) + row[2] : row[1] / (H * H) + row[2] / H;
+  return Math.round(Math.exp(-R * C * (1 + 0.8 * R * C)) * 10000) / 10000;
+}
+const typeOrder = { opening: 0, sounding: 1, sale: 2, transfer_out: 2, pig_out: 2, other_out: 2, receipt: 3, transfer_in: 3, pig_in: 3, other_in: 3 };
+const IN_TYPES = ['receipt', 'transfer_in', 'pig_in', 'other_in'], OUT_TYPES = ['sale', 'transfer_out', 'pig_out', 'other_out'];
+function sortEvents(events) {
+  return events.map((e, i) => ({ e, i }))
+    .sort((a, b) => a.e.date.localeCompare(b.e.date) || ((a.e.seq ?? 1e9) - (b.e.seq ?? 1e9)) || (a.e.time || '').localeCompare(b.e.time || '') || typeOrder[a.e.type] - typeOrder[b.e.type] || a.i - b.i)
+    .map((x) => x.e);
+}
+/** Dip (mm) -> liters (AIR). Straight-line interpolation between the 10 mm rows, which is what the TMR gives. */
+function volumeFromSounding(t, mm) {
+  const c = CAL[t.no], i = Math.floor(mm / 10);
+  if (!(mm > 0)) return c[0];
+  if (i >= c.length - 1) return c[c.length - 1];
+  return c[i] + (c[i + 1] - c[i]) * (mm - 10 * i) / 10;
+}
+/** Liters per mm around a dip level (local slope of the table). */
+const slopeAt = (t, mm) => { const c = CAL[t.no], i = Math.min(Math.max(0, Math.floor(mm / 10)), c.length - 2); return (c[i + 1] - c[i]) / 10; };
+const maxDip = (t) => (CAL[t.no].length - 1) * 10;
+/** Liters (AIR) -> dip in whole mm (used only to make demo soundings). */
+function dipFromVolume(t, vol) {
+  const c = CAL[t.no]; let lo = 0, hi = c.length - 1;
+  if (vol <= c[0]) return 0; if (vol >= c[hi]) return maxDip(t);
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (c[m] <= vol) lo = m; else hi = m; }
+  return Math.round(10 * (lo + (vol - c[lo]) / (c[lo + 1] - c[lo])));
+}
+
+function buildLedger(tank, events) {
+  const mine = sortEvents(events.filter((e) => e.tank === tank.no));
+  const book = { air: 0, c15: 0 }, rows = [];
+  const sum = { opening: { air: 0, c15: 0 }, received: { air: 0, c15: 0 }, dispatched: { air: 0, c15: 0 }, glAir: 0, gl15: 0, soundings: 0, lastSounding: null, lastDeflection: 0 };
+  for (const ev of mine) {
+    const f = ev.vcf != null ? ev.vcf : ev.temp != null ? vcf(ev.density ?? tank.density, ev.temp) : 1;
+    const row = { ev, vcf: f };
+    if (ev.type === 'opening') { book.air = ev.volume; book.c15 = ev.volume * f; sum.opening = { air: book.air, c15: book.c15 }; }
+    else if (OUT_TYPES.includes(ev.type)) {
+      row.disp = { air: ev.volume, c15: ev.volume * f }; book.air -= row.disp.air; book.c15 -= row.disp.c15;
+      sum.dispatched.air += row.disp.air; sum.dispatched.c15 += row.disp.c15;
+    } else if (IN_TYPES.includes(ev.type)) {
+      row.rec = { air: ev.volume, c15: ev.volume * f }; book.air += row.rec.air; book.c15 += row.rec.c15;
+      sum.received.air += row.rec.air; sum.received.c15 += row.rec.c15;
+    } else if (ev.type === 'sounding') {
+      const actualAir = volumeFromSounding(tank, ev.mm) + (ev.pipeline ?? tank.pipeline ?? 0) - (ev.water ?? 0);
+      row.actual = { air: actualAir, c15: actualAir * f };
+      row.book = { ...book };
+      row.gl = { air: actualAir - book.air, c15: actualAir * f - book.c15 };
+      row.deflection = ev.refMeasured != null && Number.isFinite(ev.refMeasured) && tank.refCalib != null ? tank.refCalib - ev.refMeasured : 0;
+      sum.glAir += row.gl.air; sum.gl15 += row.gl.c15; sum.soundings++; sum.lastSounding = ev.date; sum.lastDeflection = row.deflection; sum.lastMm = ev.mm;
+      book.air = actualAir; book.c15 = actualAir * f; // the sheet restarts the book from the measured number
+    }
+    if (!row.book) row.book = { ...book };
+    row.adjusted = { ...book };
+    rows.push(row);
+  }
+  const handled15 = sum.opening.air + sum.received.air; // the TMR SUMMARY sheet works in AIR litres
+  const deflEffect = Math.abs(sum.lastDeflection) * slopeAt(tank, sum.lastMm || 0);
+  return { tank, rows, end: { ...book }, summary: { ...sum, gl15: sum.glAir, gl15True: sum.gl15, handled15, deflEffect, glAfterDeflection: sum.glAir + deflEffect,
+    glPct: handled15 ? (sum.glAir / handled15) * 100 : 0, inventory: book.air, ullage: tank.capacity - book.air } };
+}
+function tankStatus(s, meta) {
+  if (!s.soundings) return { key: 'none', label: 'No sounding' };
+  if (s.lastSounding < meta.reportDate) return { key: 'missing', label: 'Missing sounding' };
+  if (Math.abs(s.glPct) > meta.glLimitPct) return { key: 'check', label: 'Check' };
+  return { key: 'ok', label: 'OK' };
+}
+function productTotals(ledgers) {
+  const out = {};
+  for (const l of ledgers) {
+    const o = (out[l.tank.product] ??= { product: l.tank.product, inventory: 0, capacity: 0, ullage: 0, handled: 0, gl: 0, tanks: 0 });
+    o.inventory += l.summary.inventory; o.capacity += l.tank.capacity; o.ullage += l.summary.ullage; o.handled += l.summary.handled15; o.gl += l.summary.gl15; o.tanks++;
+  }
+  for (const o of Object.values(out)) o.glPct = o.handled ? (o.gl / o.handled) * 100 : 0;
+  return out;
+}
+const fmt0 = (n) => (n == null || Number.isNaN(n) ? '' : Math.round(n).toLocaleString('en-US'));
+const fmt1 = (n) => (n == null ? '' : n.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+const fmt4 = (n) => (n == null ? '' : n.toFixed(4));
+const fmtSigned = (n) => (n == null ? '' : (Math.round(n) > 0 ? '+' : Math.round(n) < 0 ? '−' : '') + Math.abs(Math.round(n)).toLocaleString('en-US'));
+const fmtPct = (n) => (n == null ? '' : (n > 0.0004 ? '+' : n < -0.0004 ? '−' : '') + Math.abs(n).toFixed(3) + '%');
+
+/* =====================================================================
+   2. DATA  (read from the 2026 OCTOBER 26 TMR; same shape a database would return later)
+   ===================================================================== */
+/* Data comes from the server (window.TMR_BOOT): tank list, calibration tables, every TMR entry, notes. Writes go to tmr_api.php. */
+const BOOT = window.TMR_BOOT;
+const CAL = BOOT.cal;
+function makeDemo() {
+  const tanks = BOOT.tanks.map((t) => ({ ...t, maxDip: (CAL[t.no].length - 1) * 10 }));
+  return { meta: BOOT.meta, tanks, customers: [], events: BOOT.events };
+}
+
+/* =====================================================================
+   3. STORE  (server copy: loaded once, every save is sent to tmr_api.php)
+   ===================================================================== */
+const DATA = makeDemo();
+const api = async (action, payload) => {
+  const fd = new FormData(); fd.append('csrf', BOOT.csrf); fd.append('action', action); fd.append('payload', JSON.stringify(payload || {}));
+  const r = await fetch(BOOT.api, { method: 'POST', body: fd, credentials: 'same-origin', headers: { Accept: 'application/json' } });
+  let j = null; try { j = await r.json(); } catch (e) { /* not json */ }
+  if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('Request failed (' + r.status + ')'));
+  return j;
+};
+const store = {
+  listeners: new Set(),
+  notify() { this.listeners.forEach((f) => f()); },
+  uid: () => 'e-' + Date.now().toString(36) + Math.random().toString(16).slice(2, 8),
+  tank: (no) => DATA.tanks.find((t) => t.no === Number(no)),
+  committed: () => [],
+  voided: () => [],
+  /* dispatches written by Loading Tickets (source = ticket) */
+  ticketEvents() { return DATA.events.filter((e) => e.source === 'ticket'); },
+  tickets() { const m = new Map(); this.ticketEvents().forEach((e) => { if (!m.has(e.ticket)) m.set(e.ticket, { no: e.ticket, date: e.date, tank: e.tank, volume: e.volume, customer: e.customer, plate: e.plate }); }); return [...m.values()]; },
+  events() { return DATA.events; },
+  addEntries(list) {
+    DATA.events.push(...list); this.notify();
+    api('add_entries', { entries: list }).then((j) => { if (j.warn) toast(j.warn); }).catch((err) => {
+      list.forEach((x) => { const i = DATA.events.indexOf(x); if (i >= 0) DATA.events.splice(i, 1); });
+      toast('NOT saved: ' + err.message); route();
+    });
+  },
+  notes: () => BOOT.notes,
+  setNote(no, text) { BOOT.notes[no] = text; api('set_note', { key: no, value: text }).catch((err) => toast('Note not saved: ' + err.message)); },
+};
+
+/* =====================================================================
+   4. SCREENS
+   ===================================================================== */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const main = () => $('#view');
+const glClass = (n) => (n > 0.5 ? 'gain' : n < -0.5 ? 'loss' : '');
+const num = (v) => (v === '' || v == null ? NaN : Number(v));
+const meta = DATA.meta;
+const ledgers = () => { const ev = store.events(); return DATA.tanks.map((t) => buildLedger(t, ev)); };
+const productChip = (p) => `<span class="prod p-${esc(p)}">${esc(p)}</span>`;
+const statusChip = (s) => `<span class="chip ${s.key}">${esc(s.label)}</span>`;
+
+function toast(msg) {
+  $$('.toast').forEach((x) => x.remove());
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; t.setAttribute('role', 'status');
+  $('#tmr').appendChild(t); setTimeout(() => t.remove(), 3800);
+}
+const NAV = [['tmr', 'Overview', '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>'],
+  ['tmr-tanks', 'Tanks', '<path d="M5 6c0-1.7 3.1-3 7-3s7 1.3 7 3v12c0 1.7-3.1 3-7 3s-7-1.3-7-3z"/><path d="M5 6c0 1.7 3.1 3 7 3s7-1.3 7-3"/><path d="M5 13c0 1.7 3.1 3 7 3s7-1.3 7-3"/>'],
+  ['tmr-log', 'Log', '<path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>'],
+  ['tmr-report', 'Report', '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>']];
+const labelOf = (k) => (NAV.find((x) => x[0] === k) || [])[1] || '';
+function buildNav() { /* the site sidebar carries the menu */ }
+const setNav = () => {};
+const bindRowLinks = () => $$('[data-go]').forEach((r) => (r.onclick = () => (location.hash = r.dataset.go)));
+const ROUTES = () => ({ 'tmr-ledger': ledger, 'tmr-tanks': ops, 'tmr-ops': ops, 'tmr-sounding': (a) => ops('sounding' + (a ? '-' + a : '')), 'tmr-receipt': (a) => ops('receipt' + (a ? '-' + a : '')),
+  'tmr-log': logPage, 'tmr-dispatch': logPage, 'tmr-report': report, tmr: dashboard });
+function route() {
+  const raw = location.hash.replace(/^#/, '') || 'tmr';
+  const R = ROUTES(), keys = Object.keys(R).sort((a, b) => b.length - a.length);
+  let key = keys.find((k) => raw === k || raw.startsWith(k + '-')), fn, arg;
+  if (key) { fn = R[key]; arg = raw.slice(key.length + 1) || undefined; } else { key = 'tmr'; fn = dashboard; }
+  const navKey = { 'tmr-ledger': 'tmr-tanks', 'tmr-ops': 'tmr-tanks', 'tmr-sounding': 'tmr-tanks', 'tmr-receipt': 'tmr-tanks', 'tmr-dispatch': 'tmr-log' }[key] || key;
+  $$('a[data-tmrnav]').forEach((a) => { const on = a.dataset.tmrnav === navKey; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  closeModal(true);
+  try { fn(arg); } catch (e) { main().innerHTML = `<div class="banner bad">Something went wrong: ${esc(e.message)}</div>`; console.error(e); }
+  window.scrollTo(0, 0);
+}
+
+function gaugeTile(l) {
+  const t = l.tank, s = l.summary, st = tankStatus(s, meta), pct = Math.max(0, Math.min(100, (s.inventory / t.capacity) * 100));
+  return `<a class="tile ${st.key}" href="#tmr-ledger-${t.no}" aria-label="Tank ${t.no}, ${esc(t.product)}, ${fmt0(s.inventory)} liters, ${pct.toFixed(0)} percent full">
+    <div class="gauge p-${esc(t.product)}" aria-hidden="true"><i style="height:${pct.toFixed(1)}%"></i><b></b></div>
+    <div style="min-width:0"><div class="tno">Tank ${t.no} ${productChip(t.product)}</div>
+      <div class="vol">${fmt0(s.inventory)} <small>L · ${pct.toFixed(0)}% full</small></div>
+      <dl><dt>Last sounding</dt><dd>${esc(s.lastSounding ? s.lastSounding.slice(5) : '—')}${s.lastMm != null ? ' · ' + fmt0(s.lastMm) + ' mm' : ''}</dd>
+        <dt>Gain / loss</dt><dd class="${glClass(s.gl15)}">${fmtSigned(s.gl15)} L</dd><dt>GL %</dt><dd class="${glClass(s.gl15)}">${fmtPct(s.glPct)}</dd></dl>${st.key === 'ok' ? '' : `<span class="chip ${st.key}">${esc(st.label)}</span>`}</div>
+    </a>`;
+}
+let phaseF = 'all';
+const inPhase = (t) => phaseF === 'all' || t.phase === Number(phaseF);
+function dashboard() {
+  const L = ledgers().filter((l) => inPhase(l.tank)), totals = productTotals(L), today = meta.today, voided = new Set(store.voided());
+  const order = ['DIESEL', 'MOGAS', 'ETHANOL', 'CME'].filter((p) => totals[p]), all = Object.values(totals), sum = (k) => all.reduce((a, o) => a + o[k], 0);
+  const issues = L.map((l) => ({ l, s: tankStatus(l.summary, meta) })).filter((x) => x.s.key !== 'ok');
+  const tk = store.tickets().filter((t) => t.date === today && !voided.has(t.no)), litres = store.ticketEvents().filter((e) => e.date === today && !voided.has(e.ticket) && e.role !== 'blend').reduce((a, e) => a + e.volume, 0);
+  const shown = new Set(L.map((l) => l.tank.no)), done = new Set(store.events().filter((e) => e.type === 'sounding' && e.date === today && shown.has(e.tank)).map((e) => e.tank)).size;
+  main().innerHTML = `
+    <div class="pagehead"><div><h1>Overview</h1><span class="muted">${esc(meta.company)} · ${esc(meta.period)} · report as of ${esc(meta.reportDate)} · figures from the 2026 OCTOBER 26 TMR</span></div>
+      <div class="actions" style="margin:0"><button class="btn primary" type="button" data-open="sounding">+ Daily sounding</button><button class="btn" type="button" data-open="receipt">+ Tank movement</button></div></div>
+    
+    <div class="stats">
+      <div><span>Dispatches today</span><b>${tk.length}</b><small>tickets on ${esc(today)}</small></div>
+      <div><span>Dispatched today</span><b>${fmt0(litres)}</b><small>liters, recorded automatically</small></div>
+      <div><span>Soundings today</span><b>${done}/${L.length}</b><small><a href="#tmr-tanks">${done < L.length ? 'record the rest' : 'all done'}</a></small></div>
+      <div><span>Tanks to check</span><b class="${issues.length ? 'loss' : ''}">${issues.length}</b><small>gain/loss over ±${meta.glLimitPct}% or no reading</small></div>
+    </div>
+    ${dayWarn()}
+    <h2>Stock by product</h2>
+    <div class="mix" role="img" aria-label="Share of stock by product">${order.map((p) => `<i class="p-${p}" style="flex:${Math.max(totals[p].inventory, 1)}"></i>`).join('')}</div>
+    <div class="legend">${order.map((p) => `<div class="p-${p}"><span>${productChip(p)}</span><b>${fmt0(totals[p].inventory)} L</b><small class="${glClass(totals[p].gl)}">GL ${fmtSigned(totals[p].gl)} L (${fmtPct(totals[p].glPct)})</small></div>`).join('')}
+      <div><span>Total</span><b>${fmt0(sum('inventory'))} L</b><small class="muted">ullage ${fmt0(sum('ullage'))} L</small></div></div>
+    <h2>Tanks</h2>
+    <div class="toolbar" role="group" aria-label="Show tanks"><span class="muted">Show</span>${[['all', 'All tanks'], ['1', 'Phase 1'], ['2', 'Phase 2']].map(([k, n]) => `<button type="button" class="btn sm ${phaseF === k ? 'primary' : ''}" data-phase="${k}" aria-pressed="${phaseF === k}">${n}</button>`).join('')}<span class="muted">${L.length} tank${L.length === 1 ? '' : 's'} shown${phaseF === 'all' ? '' : ' · tanks that are in neither phase appear under All tanks'}</span></div>
+    <div class="tanks-grid">${L.map(gaugeTile).join('')}</div>
+    <div class="grid two"><section class="panel"><div class="toolbar" style="margin-bottom:6px"><h2 class="grow" style="margin:0">Latest entries</h2><a href="#tmr-log">Open the log</a></div>${logTable(logRows().slice(0, 7), true)}</section>
+      <section class="panel"><h2>Needs attention (${issues.length})</h2>${issues.length ? `<div class="tablewrap"><table><tbody>${issues.map(({ l, s }) => `<tr class="clickable" data-go="#tmr-ledger-${l.tank.no}"><td><b>Tank ${l.tank.no}</b></td><td>${productChip(l.tank.product)}</td><td>${statusChip(s)}</td>
+        <td class="muted">${s.key === 'check' ? `GL ${fmtPct(l.summary.glPct)}` : s.key === 'missing' ? `last reading ${esc(l.summary.lastSounding)}` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Nothing to check. Every tank has a reading and its gain/loss is within the limit.</p>'}
+        <p class="muted" style="margin:10px 0 0;font-size:12px">The ±${meta.glLimitPct}% limit is a placeholder. Ask your supervisor for the real one.</p></section></div>`;
+  $$('[data-phase]').forEach((b) => (b.onclick = () => { phaseF = b.dataset.phase; dashboard(); }));
+  bindRowLinks();
+}
+
+/* =====================================================================
+   LOG: every particular in one list (dispatches from tickets, soundings, receipts, transfers)
+   ===================================================================== */
+const kindOf = (e) => (e.type === 'sale' ? 'dispatch' : e.type === 'sounding' ? 'sounding' : e.type === 'receipt' ? 'receipt' : e.type.startsWith('pig') ? 'pigging' : e.type.startsWith('other') ? 'other' : 'transfer');
+const KIND_LABEL = { dispatch: 'Sales', sounding: 'Sounding', receipt: 'Vessel', transfer: 'Tank transfer', pigging: 'Pigging', other: 'Other' };
+let lg = { kind: 'all', tank: '', q: '', day: '', limit: 60 };
+function logRows() {
+  const voided = new Set(store.voided()), calc = new Map();
+  ledgers().forEach((l) => l.rows.forEach((r) => calc.set(r.ev.id, r)));
+  return store.events().filter((e) => e.type !== 'opening' && e.type !== 'transfer_in')
+    .map((e) => ({ e, kind: kindOf(e), void: !!(e.ticket && voided.has(e.ticket)), r: calc.get(e.id) }))
+    .sort((a, b) => b.e.date.localeCompare(a.e.date) || (b.e.time || '').localeCompare(a.e.time || '') || ((b.e.seq ?? 1e9) - (a.e.seq ?? 1e9)));
+}
+function particulars(x) {
+  const e = x.e, bits = [];
+  if (x.kind === 'dispatch') { bits.push(e.ticket ? (e.role === 'blend' ? 'Blend component' : e.role === 'direct' ? 'Ethanol sale' : 'Product') + (e.products ? ' · ' + e.products.join('/') : '') : 'Sales (before connection)'); }
+  else if (x.kind === 'sounding') bits.push(`${fmt0(e.mm)} mm · ${fmt1(e.temp)}°C` + (e.onDuty ? ' · ' + e.onDuty : '') + (e.water ? ` · water ${fmt0(e.water)} L` : ''));
+  else if (x.kind === 'receipt') bits.push([e.vessel, e.voyage, e.supplier].filter(Boolean).join(' · ') || 'Receipt', ...[['ETRD', e.etrd], ['WC', e.wcBir], ['DR', e.drBir], ['RR', e.rr]].filter((p) => p[1]).map((p) => p.join(' ')));
+  else if (x.kind === 'pigging' || x.kind === 'other') bits.push(e.label || 'CARGOLINE PIGGING');
+  else bits.push(e.label && !e.pair ? e.label : `Tank ${e.type === 'transfer_out' ? e.tank + ' → Tank ' + e.pair : e.pair + ' → Tank ' + e.tank}`);
+  return bits.map(esc).join(' · ');
+}
+function logTable(rows, compact) {
+  if (!rows.length) return '<div class="empty">Nothing matches. Clear a filter or search for something else.</div>';
+  return `<div class="tablewrap" ${compact ? '' : 'style="max-height:none"'}><table><thead><tr><th>Date</th><th>Time</th><th>Type</th><th>Tank</th><th>Particulars</th>${compact ? '' : '<th>Ticket</th><th>Customer</th><th>Plate</th><th>Driver</th><th>Authority / SO</th><th>Gantry</th><th>DR</th>'}<th class="num">AIR (L)</th><th class="num">15°C (L)</th>${compact ? '' : '<th class="num">Gain / (loss) 15°C</th><th>Source</th>'}</tr></thead><tbody>
+    ${rows.map((x) => { const e = x.e, v = x.r, air = x.kind === 'sounding' ? v?.actual.air : e.volume, c15 = x.kind === 'sounding' ? v?.actual.c15 : e.volume * (e.vcf != null ? e.vcf : e.temp != null ? vcf(e.density, e.temp) : 1);
+      return `<tr class="${x.void ? 'voided' : ''} ${x.kind === 'sounding' ? 'sound' : ''}"><td>${esc(e.date)}</td><td>${esc(e.time || '')}</td><td><span class="chip ${x.kind === 'dispatch' ? 'info' : x.kind === 'sounding' ? 'ok' : 'missing'}">${KIND_LABEL[x.kind]}</span></td>
+      <td><a href="#tmr-ledger-${e.tank}">Tank ${e.tank}</a></td><td style="white-space:normal;min-width:220px">${particulars(x)}</td>
+      ${compact ? '' : `<td>${e.ticket ? '<b>#' + e.ticket + '</b>' : ''}</td><td>${esc(e.customer || '')}</td><td>${esc(e.plate || '')}</td><td>${esc(e.driver || '')}</td><td>${esc(e.authority || e.so || '')}</td><td>${esc(e.gantry || '')}</td><td class="muted">${esc(e.dr || '')}</td>`}
+      <td class="num">${fmt0(air)}</td><td class="num">${fmt0(c15)}</td>
+      ${compact ? '' : `<td class="num ${x.kind === 'sounding' ? glClass(v?.gl.c15) : ''}">${x.kind === 'sounding' && v ? fmtSigned(v.gl.c15) : ''}</td><td>${x.void ? '<span class="chip check">Voided</span>' : e.source === 'ticket' ? '<span class="chip ok">Auto</span>' + (e.provisional ? ' <span class="chip missing" title="No loading temperature on the ticket yet. The 15°C volume uses the tank\'s last sounding temperature.">est. temp</span>' : '') : e.source === 'legacy' ? '<span class="muted">Earlier</span>' : e.id && !String(e.id).startsWith('demo') ? 'Typed in' : '<span class="muted">Earlier</span>'}</td>`}</tr>`; }).join('')}</tbody></table></div>`;
+}
+function logPage() {
+  const all = logRows(), match = (x) => (!lg.tank || String(x.e.tank) === lg.tank || String(x.e.pair) === lg.tank) && (!lg.day || x.e.date === lg.day) && (!lg.q || Object.values(x.e).join(' ').toLowerCase().includes(lg.q.toLowerCase()));
+  const base = all.filter(match), rows = base.filter((x) => lg.kind === 'all' || x.kind === lg.kind), n = (k) => (k === 'all' ? base.length : base.filter((x) => x.kind === k).length);
+  main().innerHTML = `
+    <div class="pagehead"><div><h1>Log</h1><span class="muted">Every particular in one list. Dispatches are written by Loading Tickets, the rest are typed in <a href="#tmr-tanks">Tanks</a>.</span></div><div class="actions" style="margin:0"></div></div>
+    <div class="filters"><div class="seg" role="group" aria-label="Type">${[['all', 'All'], ['dispatch', 'Sales'], ['sounding', 'Soundings'], ['receipt', 'Vessel'], ['transfer', 'Transfers'], ['pigging', 'Pigging'], ['other', 'Other']].map(([k, t]) => `<button type="button" data-k="${k}" class="${lg.kind === k ? 'on' : ''}">${t}<small>${n(k)}</small></button>`).join('')}</div>
+      <label style="flex-direction:row;align-items:center;gap:8px">Tank <select id="lg-tank"><option value="">All</option>${DATA.tanks.map((t) => `<option value="${t.no}" ${lg.tank === String(t.no) ? 'selected' : ''}>Tank ${t.no} · ${t.product}</option>`).join('')}</select></label>
+      <label style="flex-direction:row;align-items:center;gap:8px">Day <input id="lg-day" type="date" value="${esc(lg.day)}"></label>
+      <label style="flex-direction:row;align-items:center;gap:8px;flex:1;min-width:200px">Search <input id="lg-q" type="search" style="flex:1" placeholder="ticket, plate, driver, customer, vessel…" value="${esc(lg.q)}"></label></div>
+    ${logTable(rows.slice(0, lg.limit))}
+    <div class="actions"><span class="muted">Showing ${Math.min(lg.limit, rows.length)} of ${rows.length}</span>${rows.length > lg.limit ? '<button class="btn" id="lg-more" type="button">Show 100 more</button>' : ''}</div>`;
+  $$('[data-k]').forEach((b) => (b.onclick = () => { lg.kind = b.dataset.k; lg.limit = 60; logPage(); }));
+  $('#lg-tank').onchange = (e) => { lg.tank = e.target.value; lg.limit = 60; logPage(); };
+  $('#lg-day').onchange = (e) => { lg.day = e.target.value; lg.limit = 60; logPage(); };
+  $('#lg-q').onchange = (e) => { lg.q = e.target.value; lg.limit = 60; logPage(); const q = $('#lg-q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); };
+  const m = $('#lg-more'); if (m) m.onclick = () => { lg.limit += 100; logPage(); };
+}
+
+function describe(ev) {
+  switch (ev.type) {
+    case 'opening': return 'OPENING BALANCE';
+    case 'sounding': return `SOUNDING · ${esc(ev.mm)} mm`;
+    case 'sale': return ev.ticket ? `SALES · TKT #${esc(ev.ticket)} · ${esc(ev.customer || '')} · ${esc(ev.plate || '')}${ev.driver ? ' · ' + esc(ev.driver) : ''}` : 'SALES – LOADING TRUCK';
+    case 'receipt': return ev.label ? esc(ev.label) : `VESSEL · ${esc(ev.vessel || '')} ${esc(ev.voyage || '')}${ev.supplier ? ' · ' + esc(ev.supplier) : ''}`;
+    case 'transfer_out': return ev.pair ? `TANK TRANSFER ${esc(ev.tank)} TO ${esc(ev.pair)}` : esc(ev.label || 'TRANSFER OUT');
+    case 'transfer_in': return ev.pair ? `TANK TRANSFER ${esc(ev.pair)} TO ${esc(ev.tank)}` : esc(ev.label || 'TRANSFER IN');
+    case 'pig_in': return esc(ev.label || 'CARGOLINE PIGGING') + ' (line to tank)';
+    case 'pig_out': return esc(ev.label || 'CARGOLINE PIGGING') + ' (tank to line)';
+    case 'other_in': case 'other_out': return esc(ev.label || 'OTHER');
+    default: return esc(ev.type);
+  }
+}
+function ledger(no) {
+  const t = store.tank(no);
+  if (!t) { main().innerHTML = '<div class="banner bad">Tank not found.</div>'; return; }
+  const l = buildLedger(t, store.events()), s = l.summary;
+  main().innerHTML = `
+    <div class="crumbs"><a href="#tmr-tanks">Tanks</a> › Tank ${t.no}</div>
+    <div class="toolbar"><div class="grow"><h1>Tank ${t.no} · ${productChip(t.product)}</h1>
+      <span class="muted">${esc(t.label)} · table 0–${fmt0(t.maxDip)} mm (${fmt0(t.capacity)} L) · reference height ${fmt0(t.refCalib)} mm · density ${t.density}</span></div>
+      <button class="btn" type="button" data-open="sounding" data-tank="${t.no}">+ Sounding</button><button class="btn" type="button" data-open="receipt" data-tank="${t.no}">+ Receipt</button></div>
+    <div class="grid cards" style="margin-bottom:14px">
+      <div class="card"><div class="name">Book now (AIR)</div><div class="big">${fmt0(s.inventory)}</div><span class="muted">of ${fmt0(t.capacity)} L</span></div>
+      <div class="card"><div class="name">Gain / (loss) 15°C</div><div class="big ${glClass(s.gl15)}">${fmtSigned(s.gl15)}</div><span class="muted">${fmtPct(s.glPct)} of ${fmt0(s.handled15)} L handled</span></div>
+      <div class="card"><div class="name">Status</div><div class="big" style="font-size:20px">${statusChip(tankStatus(s, meta))}</div><span class="muted">${s.soundings} soundings · last ${esc(s.lastSounding || '—')}</span></div>
+    </div>
+    <div class="tablewrap"><table>
+      <thead>
+        <tr><th colspan="3"></th><th colspan="2" class="group">Product specs</th><th colspan="2" class="group">Received</th><th colspan="2" class="group">Dispatched</th><th colspan="2" class="group">Book balance</th><th colspan="3" class="group">Actual (sounding)</th><th colspan="2" class="group">Gain / (loss)</th></tr>
+        <tr><th>Date</th><th>Time</th><th>Particulars</th><th class="num">Temp °C</th><th class="num">VCF</th><th class="num">AIR</th><th class="num">15°C</th><th class="num">AIR</th><th class="num">15°C</th><th class="num">AIR</th><th class="num">15°C</th><th class="num">mm</th><th class="num">AIR</th><th class="num">15°C</th><th class="num">AIR</th><th class="num">15°C</th></tr>
+      </thead>
+      <tbody>${l.rows.map((r) => { const e = r.ev, snd = e.type === 'sounding'; return `
+        <tr class="${snd ? 'sound' : ''} ">
+          <td>${esc(e.date)}</td><td>${esc(e.time || '')}</td><td>${describe(e)}${e.source === 'ticket' ? ' <span class="chip ok">auto</span>' : ''}</td>
+          <td class="num">${e.temp != null ? fmt1(e.temp) : ''}</td><td class="num">${e.temp != null ? fmt4(r.vcf) : ''}</td>
+          <td class="num">${r.rec ? fmt0(r.rec.air) : ''}</td><td class="num">${r.rec ? fmt0(r.rec.c15) : ''}</td>
+          <td class="num">${r.disp ? fmt0(r.disp.air) : ''}</td><td class="num">${r.disp ? fmt0(r.disp.c15) : ''}</td>
+          <td class="num">${fmt0(snd ? r.book.air : r.adjusted.air)}</td><td class="num">${fmt0(snd ? r.book.c15 : r.adjusted.c15)}</td>
+          <td class="num">${snd ? fmt0(e.mm) : ''}</td><td class="num">${snd ? fmt0(r.actual.air) : ''}</td><td class="num">${snd ? fmt0(r.actual.c15) : ''}</td>
+          <td class="num ${snd ? glClass(r.gl.air) : ''}">${snd ? fmtSigned(r.gl.air) : ''}</td><td class="num ${snd ? glClass(r.gl.c15) : ''}">${snd ? fmtSigned(r.gl.c15) : ''}</td></tr>`; }).join('')}</tbody>
+      <tfoot><tr><td colspan="5">MONTH TOTAL</td><td class="num">${fmt0(s.received.air)}</td><td class="num">${fmt0(s.received.c15)}</td><td class="num">${fmt0(s.dispatched.air)}</td><td class="num">${fmt0(s.dispatched.c15)}</td><td colspan="5"></td><td class="num">${fmtSigned(s.glAir)}</td><td class="num">${fmtSigned(s.gl15)}</td></tr></tfoot>
+    </table></div>
+    <p class="muted" style="font-size:12px">Blue rows are the daily soundings. On a sounding row, "Book" is what the paperwork says and "Actual" is what the dipstick says. The difference is the gain/loss. After that row the book restarts from the actual number.</p>`;
+}
+
+/* ---------- forms ---------- */
+const tankOptions = (sel, filter = () => true) => DATA.tanks.filter(filter).map((t) => `<option value="${t.no}" ${String(sel) === String(t.no) ? 'selected' : ''}>Tank ${t.no} · ${t.product}</option>`).join('');
+const val = (f, n) => f.elements[n]?.value ?? '';
+const field = (label, input, hint = '') => `<label>${label}${input}${hint ? `<small>${hint}</small>` : ''}</label>`;
+function closeModal(quiet) {
+  const m = $('#modal'); if (!m) return;
+  m.remove(); document.body.style.overflow = '';
+  if (!quiet && /^#tmr-(ops-|tanks-|sounding|receipt)/.test(location.hash)) location.hash = '#tmr-tanks';
+}
+function formShell(title, intro, body) {
+  closeModal(true);
+  const m = document.createElement('div'); m.id = 'modal'; m.className = 'modal-bg';
+  m.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-h"><h2>${esc(title)}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div><p class="muted">${intro}</p><form novalidate>${body}</form></div>`;
+  $('#tmr').appendChild(m); document.body.style.overflow = 'hidden';
+  m.addEventListener('mousedown', (e) => { if (e.target === m) closeModal(); });
+  $$('[data-close]', m).forEach((b) => (b.onclick = () => closeModal()));
+  return $('form', m);
+}
+const openForm = (kind, tank) => (kind === 'receipt' ? receipt(tank) : sounding(tank));
+const saved = () => { closeModal(true); toast('Saved to the TMR.'); if (/^#tmr-(ops-|tanks-|sounding|receipt)/.test(location.hash)) location.hash = '#tmr-tanks'; else route(); };
+
+const zoneWarn = (t, mm) => { const z = (t.zones || []).find((z) => mm >= z[0] && mm <= z[1]); return z ? `<div style="grid-column:1/-1" class="err">${fmt0(mm)} mm is inside Tank ${t.no}'s ${z[2]} (${fmt0(z[0])}–${fmt0(z[1])} mm). The certified table does not apply here. Re-check before saving.</div>` : ''; };
+/* ---------- helpers for the forms ---------- */
+const lastOf = (no, key) => { const evs = sortEvents(store.events().filter((e) => e.tank === no)); for (let i = evs.length - 1; i >= 0; i--) if (evs[i][key] != null) return evs[i]; return null; };
+/** Tank list with a search box: type "T5", "mogas" or "ethanol", or open the list with the arrow. */
+function makeCombo(root, initial, onPick) {
+  root.classList.add('cb');
+  root.innerHTML = '<input type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" autocomplete="off" placeholder="Search tank or product" aria-label="Tank"><button type="button" class="cbbtn" tabindex="-1" aria-label="Show tank list">▾</button><ul class="cbl" role="listbox" hidden></ul>';
+  const inp = $('input', root), ul = $('ul', root), btn = $('button', root), tanks = DATA.tanks;
+  let sel = Number(initial), hi = 0, items = [];
+  const lab = (t) => 'Tank ' + t.no + ' · ' + t.product, byNo = (n) => tanks.find((t) => t.no === n);
+  const show = (q) => {
+    q = (q || '').trim().toLowerCase().replace(/^tank\s*/, '').replace(/^t(?=\d)/, '');
+    items = tanks.filter((t) => !q || String(t.no).startsWith(q) || t.product.toLowerCase().includes(q));
+    hi = Math.max(0, items.findIndex((t) => t.no === sel));
+    ul.innerHTML = items.length ? items.map((t, i) => `<li role="option" data-t="${t.no}" aria-selected="${i === hi}"><span class="prod p-${esc(t.product)}">Tank ${t.no}</span><span class="muted">${esc(t.product)}</span><small>${fmt0(t.capacity)} L</small></li>`).join('') : '<li class="none">No tank matches</li>';
+    ul.hidden = false; inp.setAttribute('aria-expanded', 'true');
+  };
+  const hide = () => { ul.hidden = true; inp.setAttribute('aria-expanded', 'false'); inp.value = lab(byNo(sel)); };
+  const pick = (n) => { sel = n; hide(); onPick(n); };
+  const mark = () => $$('li[data-t]', ul).forEach((li, i) => { li.setAttribute('aria-selected', i === hi); if (i === hi) li.scrollIntoView({ block: 'nearest' }); });
+  inp.value = lab(byNo(sel));
+  inp.addEventListener('focus', () => { inp.select(); show(''); });
+  inp.addEventListener('input', (e) => { e.stopPropagation(); show(inp.value); });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (ul.hidden) show(''); else { hi = Math.min(items.length - 1, hi + 1); mark(); } }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); hi = Math.max(0, hi - 1); mark(); }
+    else if (e.key === 'Enter' && !ul.hidden) { e.preventDefault(); if (items[hi]) pick(items[hi].no); }
+    else if (e.key === 'Escape' && !ul.hidden) { e.preventDefault(); e.stopPropagation(); hide(); }
+  });
+  inp.addEventListener('blur', () => setTimeout(hide, 120));
+  btn.addEventListener('mousedown', (e) => { e.preventDefault(); if (ul.hidden) inp.focus(); else hide(); });
+  ul.addEventListener('mousedown', (e) => { e.preventDefault(); const li = e.target.closest('li[data-t]'); if (li) pick(Number(li.dataset.t)); });
+}
+const DUTY = '';
+const nowHM = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+/** VCF box: fills itself from Table 54B while density / temperature change, stays editable. */
+function vcfBox() {
+  return `<label>VCF<span class="vrow"><input id="v-vcf" name="vcf" type="number" step="0.0001" required><button type="button" class="linkbtn" id="v-auto" hidden>Reset to auto</button></span><small id="v-note"></small></label>`;
+}
+function vcfWire(form, onChange) {
+  let manual = false;
+  const auto = () => { const d = num(val(form, 'density')), t = num(val(form, 'temp')); return Number.isFinite(d) && Number.isFinite(t) && d > 0.5 && d < 1.1 ? vcf(d, t) : null; };
+  const sync = () => { const a = auto(); if (!manual) form.elements.vcf.value = a == null ? '' : a.toFixed(4); $('#v-note').textContent = manual ? 'Edited by hand' : 'Auto from Table 54B'; $('#v-auto').hidden = !manual; };
+  $('#v-auto').onclick = () => { manual = false; sync(); onChange(); };
+  return { input: (e) => { if (e.target.id === 'v-vcf') manual = true; sync(); }, reset: () => { manual = false; sync(); } };
+}
+
+function sounding(preTank) {
+  const form = formShell('Daily sounding', 'Enter the dipstick reading. The screen converts it to liters and shows the gain/loss before you save. Soundings are normally taken at 8:00 before loading.', `
+    <div class="row"><label>Tank<span id="s-cb"></span></label><input type="hidden" name="tank" value="${preTank || DATA.tanks[0].no}">
+      ${field('Date', `<input id="s-date" type="date" name="date" value="${meta.today}">`)}${field('Time', `<input id="s-time" type="time" name="time" value="${nowHM()}">`)}</div>
+    <div class="row">${field('Inventory on duty', `<input id="s-duty" name="onDuty" maxlength="40" autocomplete="off" required>${DUTY}`, 'Who took the reading')}
+      ${field('Sounding (mm)', `<input id="s-mm" name="mm" type="number" step="1" min="0" inputmode="numeric" required>`, 'Height of the fuel on the dipstick (innage)')}
+      ${field('Reference height measured (mm)', `<input id="s-ref" name="ref" type="number" step="1">`, 'Used for the deflection check')}
+      ${field('Temperature (°C)', `<input id="s-temp" name="temp" type="number" step="0.1" required>`)}
+      ${field('Density @15°C', `<input id="s-dens" name="density" type="number" step="0.0001" required>`, '<span id="s-dhint"></span>')}
+      ${vcfBox()}</div>
+    <div class="preview" id="pv"></div><div id="err" class="err" role="alert"></div>
+    <div class="actions"><button class="btn primary" id="s-save" type="submit">Save sounding</button><button class="btn" type="button" data-close>Cancel</button></div>`);
+  const hidden = form.elements.tank, tankNow = () => store.tank(hidden.value);
+  const vf = vcfWire(form, () => update());
+  const setDefaults = () => {
+    const t = tankNow(), ld = lastOf(t.no, 'density'), lr = lastOf(t.no, 'refMeasured'), lt = lastOf(t.no, 'temp'), lb = lastOf(t.no, 'onDuty');
+    form.elements.density.value = ld ? ld.density : t.density; form.elements.temp.value = lt ? lt.temp : 30;
+    form.elements.ref.value = lr ? lr.refMeasured : (t.refCalib ?? '');
+    $('#s-dhint').textContent = ld ? `From the ${ld.date} entry. You can change it.` : 'Usual value for this product. You can change it.';
+    vf.reset();
+  };
+  const draft = () => ({ id: store.uid(), type: 'sounding', tank: Number(hidden.value), date: val(form, 'date'), time: val(form, 'time') || nowHM(), mm: num(val(form, 'mm')), temp: num(val(form, 'temp')),
+    density: num(val(form, 'density')), vcf: num(val(form, 'vcf')), refMeasured: num(val(form, 'ref')), water: 0, pipeline: 0, onDuty: val(form, 'onDuty').trim().toUpperCase() });
+  function update() {
+    const d = draft(), t = store.tank(d.tank), err = [];
+    if (!d.date) err.push('Pick a date.');
+    if (!d.onDuty) err.push('Enter who took the reading (inventory on duty).');
+    if (!Number.isFinite(d.mm) || d.mm < 0) err.push('Enter the sounding in mm.');
+    else if (d.mm > t.maxDip) err.push(`The calibration table for Tank ${t.no} stops at ${fmt0(t.maxDip)} mm. Check the reading.`);
+    if (!Number.isFinite(d.temp)) err.push('Enter the temperature.');
+    if (!Number.isFinite(d.density) || d.density < 0.5 || d.density > 1.1) err.push('Density should be between 0.500 and 1.100.');
+    if (!Number.isFinite(d.vcf) || d.vcf < 0.9 || d.vcf > 1.1) err.push('VCF should be between 0.9000 and 1.1000.');
+    $('#err').innerHTML = err.map(esc).join('<br>');
+    if (err.length) { $('#pv').innerHTML = '<div><span>Preview</span><b class="muted">fill in the fields above</b></div>'; $('#s-save').textContent = 'Save sounding'; return null; }
+    const L = buildLedger(t, [...store.events(), d]), row = L.rows.find((r) => r.ev === d), g = row.gl;
+    const pct = L.summary.handled15 ? (g.air / L.summary.handled15) * 100 : 0, bad = Math.abs(pct) > meta.glLimitPct;
+    $('#pv').innerHTML = `
+      <div><span>Actual volume (AIR)</span><b>${fmt0(row.actual.air)} L</b></div><div><span>VCF</span><b>${fmt4(row.vcf)}</b></div>
+      <div><span>Actual volume (15°C)</span><b>${fmt0(row.actual.c15)} L</b></div><div><span>Book before reset (AIR)</span><b>${fmt0(row.book.air)} L</b></div>
+      <div><span>Gain / (loss) AIR</span><b class="${glClass(g.air)}">${fmtSigned(g.air)} L</b></div><div><span>Gain / (loss) 15°C</span><b class="${glClass(g.c15)}">${fmtSigned(g.c15)} L</b></div>
+      <div><span>Deflection</span><b>${row.deflection} mm</b></div>
+      ${zoneWarn(t, d.mm)}
+      ${bad ? `<div style="grid-column:1/-1" class="err">GL is ${fmtPct(pct)} of volume handled, over the ±${meta.glLimitPct}% limit. Re-check the reading before saving.</div>` : ''}`;
+    $('#s-save').textContent = bad ? 'Save anyway' : 'Save sounding';
+    return d;
+  }
+  makeCombo($('#s-cb'), hidden.value, (n) => { hidden.value = n; setDefaults(); update(); });
+  form.oninput = (e) => { vf.input(e); update(); };
+  setDefaults(); update();
+  form.onsubmit = (e) => { e.preventDefault(); const d = update(); if (!d) return; store.addEntries([d]); saved(); };
+}
+
+function receipt(preTank) {
+  const form = formShell('Tank movement', 'Vessel receipt, tank to tank transfer or cargoline pigging. Dispatches (sales) are not typed here: loading tickets write them automatically.', `
+    <div class="tabs"><label><input type="radio" name="kind" value="receipt" checked> Vessel (ship)</label><label><input type="radio" name="kind" value="transfer"> Tank to tank</label><label><input type="radio" name="kind" value="pigging"> Cargoline pigging</label></div>
+    <div class="row">${field('<span id="l1">Tank</span>', `<select id="r-tank" name="tank">${tankOptions(preTank || DATA.tanks[0].no)}</select>`)}
+      <span id="toWrap" hidden>${field('To tank', '<select id="r-to" name="to"></select>')}</span>
+      <span id="dirWrap" hidden>${field('Direction', '<select id="r-dir" name="dir"><option value="in">Line to tank (adds to the tank)</option><option value="out">Tank to line (takes from the tank)</option></select>')}</span>
+      ${field('Date', `<input id="r-date" type="date" name="date" value="${meta.today}">`)}${field('Time', `<input id="r-time" type="time" name="time" value="${nowHM()}">`)}</div>
+    <div class="row" id="rcvFields">${field('Vessel', `<input id="r-vessel" name="vessel">`)}${field('Voyage no.', `<input id="r-voy" name="voyage">`)}${field('Supplier', `<input id="r-sup" name="supplier">`)}
+      ${field('ETRD (BIR)', `<input name="etrd">`)}${field('WC (BIR)', `<input name="wcBir">`)}${field('DR', `<input name="drBir">`)}${field('RR', `<input name="rr">`)}</div>
+    <div class="row">${field('Volume (AIR, L)', `<input id="r-vol" name="volume" type="number" step="1" min="1" required>`)}${field('Temperature (°C)', `<input id="r-temp" name="temp" type="number" step="0.1" required>`)}
+      ${field('Density @15°C', `<input id="r-dens" name="density" type="number" step="0.0001" required>`, '<span id="r-dhint"></span>')}${vcfBox()}
+      ${field('Inventory on duty', `<input id="r-duty" name="onDuty" maxlength="40" autocomplete="off" required>${DUTY}`, 'Who recorded this')}</div>
+    <div class="preview" id="pv"></div><div id="err" class="err" role="alert"></div>
+    <div class="actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-close>Cancel</button></div>`);
+  const kind = () => form.elements.kind.value, vf = vcfWire(form, () => update());
+  const layout = () => {
+    const k = kind(), from = store.tank(val(form, 'tank'));
+    $('#toWrap').hidden = k !== 'transfer'; $('#rcvFields').hidden = k !== 'receipt'; $('#dirWrap').hidden = k !== 'pigging'; $('#l1').textContent = k === 'transfer' ? 'From tank' : 'Tank';
+    if (k === 'transfer') form.elements.to.innerHTML = tankOptions(null, (t) => t.product === from.product && t.no !== from.no) || '<option value="">No other tank with this product</option>';
+    const ld = lastOf(from.no, 'density'), lt = lastOf(from.no, 'temp'), lb = lastOf(from.no, 'onDuty');
+    form.elements.density.value = ld ? ld.density : from.density; form.elements.temp.value = lt ? lt.temp : 30;
+    $('#r-dhint').textContent = ld ? `From the ${ld.date} entry. You can change it.` : 'Usual value for this product.';
+   
+    vf.reset();
+  };
+  const drafts = () => {
+    const base = { date: val(form, 'date'), time: val(form, 'time') || nowHM(), volume: num(val(form, 'volume')), temp: num(val(form, 'temp')), density: num(val(form, 'density')), vcf: num(val(form, 'vcf')), onDuty: val(form, 'onDuty').trim().toUpperCase() }, a = Number(val(form, 'tank'));
+    if (kind() === 'receipt') { const v = val(form, 'vessel').trim(); return [{ id: store.uid(), type: 'receipt', tank: a, ...base, label: 'VESSEL' + (v ? ' – ' + v.toUpperCase() : ''), vessel: v, voyage: val(form, 'voyage').trim(), supplier: val(form, 'supplier').trim(), etrd: val(form, 'etrd').trim(), wcBir: val(form, 'wcBir').trim(), drBir: val(form, 'drBir').trim(), rr: val(form, 'rr').trim() }]; }
+    if (kind() === 'pigging') return [{ id: store.uid(), type: val(form, 'dir') === 'out' ? 'pig_out' : 'pig_in', tank: a, ...base, label: 'CARGOLINE PIGGING' }];
+    const b = Number(val(form, 'to')), label = `TANK TRANSFER ${a} TO ${b}`;
+    return [{ id: store.uid(), type: 'transfer_out', tank: a, pair: b, ...base, label }, { id: store.uid(), type: 'transfer_in', tank: b, pair: a, ...base, label }];
+  };
+  function update() {
+    const ds = drafts(), d = ds[0], err = []; let pv = '';
+    if (!d.date) err.push('Pick a date.');
+    if (!Number.isFinite(d.volume) || d.volume <= 0) err.push('Enter the volume.');
+    if (!Number.isFinite(d.temp)) err.push('Enter the temperature.');
+    if (!Number.isFinite(d.density) || d.density < 0.5 || d.density > 1.1) err.push('Density should be between 0.500 and 1.100.');
+    if (!Number.isFinite(d.vcf) || d.vcf < 0.9 || d.vcf > 1.1) err.push('VCF should be between 0.9000 and 1.1000.');
+    if (!d.onDuty) err.push('Enter who is on duty.');
+    if (kind() === 'transfer' && !ds[1].tank) err.push('Pick a destination tank.');
+    if (!err.length) {
+      const evs = [...store.events(), ...ds];
+      for (const x of ds) {
+        const t = store.tank(x.tank), L = buildLedger(t, evs);
+        if (L.rows.some((r) => r.adjusted.air < 0)) err.push(`Not enough fuel in Tank ${t.no}.`);
+        if (L.rows.some((r) => r.adjusted.air > t.capacity)) err.push(`Tank ${t.no} cannot hold that much. It would reach ${fmt0(L.rows.reduce((m, r) => Math.max(m, r.adjusted.air), 0))} L and its capacity is ${fmt0(t.capacity)} L.`);
+        const row = L.rows.find((r) => r.ev === x);
+        if (t.safeFill && row.adjusted.air > t.safeFill && row.adjusted.air <= t.capacity) pv += `<div style="grid-column:1/-1" class="err">Tank ${t.no} would go above its safe fill volume (${fmt0(t.safeFill)} L, 95%).</div>`;
+        pv += `<div><span>Tank ${t.no} book after (AIR)</span><b>${fmt0(row.adjusted.air)} L</b></div><div><span>Tank ${t.no} volume at 15°C</span><b>${fmt0((row.rec || row.disp).c15)} L</b></div>`;
+      }
+    }
+    $('#err').innerHTML = err.map(esc).join('<br>');
+    $('#pv').innerHTML = pv || '<div><span>Preview</span><b class="muted">fill in the volume and temperature</b></div>';
+    return err.length ? null : ds;
+  }
+  form.oninput = (e) => { vf.input(e); update(); }; form.elements.tank.onchange = () => { layout(); update(); };
+  $$('input[name=kind]', form).forEach((r) => (r.onchange = () => { layout(); update(); }));
+  layout(); update();
+  form.onsubmit = (e) => { e.preventDefault(); const ds = update(); if (!ds) return; store.addEntries(ds); saved(); };
+}
+
+/* Stands in for the Loading Ticket page: saving a ticket takes the requested liters out of the tank and writes the SALES row. */
+
+/* =====================================================================
+   REPORT: the same three kinds of sheet as the Excel TMR
+   (INVENTORY BALANCE, SUMMARY, one sheet per tank). Each sheet is built once as a grid,
+   then drawn on screen and written to the Excel file from that same grid.
+   ===================================================================== */
+const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+const RD = () => { const [y, m, d] = meta.reportDate.split('-').map(Number); return { y, m, d, month: MONTHS[m - 1] }; };
+const dayWarn = () => { const P = productTotals(ledgers()).DIESEL, th = thru('DIESEL'); const a = P && th ? P.handled / th : null, b = P && th ? P.inventory / th : null;
+  return `<div class="banner warn"><b>Reminder: the Day Supply formula is not confirmed.</b> It is shown the way your TMR works it out: volume handled ÷ daily thruput${a != null ? ` (diesel ${fmt0(P.handled)} ÷ ${fmt0(th)} = ${fmt1(a)} days)` : ''}. The usual meaning is current stock ÷ daily thruput${b != null ? ` (diesel ${fmt0(P.inventory)} ÷ ${fmt0(th)} = ${fmt1(b)} days)` : ''}. The daily thruput numbers are typed in by hand. Ask the depot which one they mean.</div>`; };
+const THRU = { DIESEL: 200000, MOGAS: 230000, ETHANOL: 23000 };
+const thru = (p) => { const v = store.notes()['thru:' + p]; return v !== undefined && v !== '' ? Number(v) : THRU[p] || 0; };
+const C = (v, o = {}) => ({ v, ...o });
+const H = (v, o = {}) => ({ v, k: 'hdr', ...o });
+const B = (v, f, o = {}) => ({ v, f, k: 'b', ...o });
+const T = (v, f, o = {}) => ({ v, f, k: 'tot', ...o });
+const pad = (r, n) => { const x = r.slice(); while (x.length < n) x.push({}); return x; };
+
+
+function invGrid() {
+  const { y, d, month } = RD(), P = productTotals(ledgers()), order = ['DIESEL', 'MOGAS', 'ETHANOL', 'CME'].filter((p) => P[p]), n = 9;
+  const rows = [[C('PA FUEL 118', { k: 'title' })], [C('INVENTORY BALANCES', { k: 'title' })], [C('as of:'), C(d), C(month), C(y)], [],
+    ['', 'Inventory', 'Volume handled', 'Gain and loss', 'GL %', 'CAPACITIES', 'ULLAGE', 'Daily Thruput', 'Day Supply'].map((v) => H(v))];
+  let tot = { inv: 0, hand: 0, gl: 0, cap: 0, ull: 0 };
+  for (const p of order) {
+    const o = P[p], th = thru(p);
+    rows.push([B(p, 'txt', { b: 1 }), B(o.inventory, 'n0'), B(o.handled, 'n0'), B(o.gl, 'n0', { gl: 1 }), B(o.glPct / 100, 'pct', { gl: 1 }), B(o.capacity, 'n0'), B(o.ullage, 'n0'),
+      B(th || null, 'n0', { input: 'thru', key: p }), B(th ? o.handled / th : null, 'n1')]);
+    tot.inv += o.inventory; tot.hand += o.handled; tot.gl += o.gl; tot.cap += o.capacity; tot.ull += o.ullage;
+  }
+  rows.push([], [T('TOTAL', 'txt'), T(tot.inv, 'n0'), T(tot.hand, 'n0'), T(tot.gl, 'n0', { gl: 1 }), T(tot.hand ? tot.gl / tot.hand : 0, 'pct', { gl: 1 }), T(tot.cap, 'n0'), T(tot.ull, 'n0'), T(null, 'txt'), T(null, 'txt')]);
+  return { name: 'INVENTORY BALANCE', widths: [16, 16, 16, 15, 10, 16, 16, 15, 12], rows: rows.map((r) => pad(r, n)), n };
+}
+
+function sumGrid() {
+  const { y, d, month } = RD(), L = ledgers(), notes = store.notes(), n = 15, P = productTotals(L);
+  const rows = [[C('PA FUEL 118', { k: 'title' })], [C('TANK MOVEMENT', { k: 'title' })], [C('GAINS AND LOSSES SUMMARY', { k: 'title' })], [C(month.slice(0, 3) + '.'), C(d), C(''), C(y)], [],
+    ['tanks', 'products', 'LINE FILL', 'INVENTORY', 'volume handled', 'GL', 'percentage', 'calibration reference height', 'reference height sounding', 'deflection', 'volume in MM', 'volume EFFECT', 'GL', '%', 'remarks'].map((v) => H(v))];
+  const t = { pipe: 0, inv: 0, hand: 0, gl: 0, eff: 0, after: 0 };
+  for (const l of L) {
+    const s = l.summary, k = l.tank, slope = s.soundings ? slopeAt(k, s.lastMm || 0) : null;
+    rows.push([B(k.no, 'txt', { a: 'c' }), B(k.product, 'txt'), B(k.lineFill || 0, 'n0'), B(s.inventory, 'n0'), B(s.handled15, 'n0'), B(s.gl15, 'n0', { gl: 1 }), B(s.glPct / 100, 'pct', { gl: 1 }),
+      B(k.refCalib, 'n0'), B(s.soundings ? k.refCalib - s.lastDeflection : null, 'n0'), B(s.soundings ? s.lastDeflection : null, 'n0'), B(slope, 'n0'), B(s.deflEffect, 'n0'),
+      B(s.glAfterDeflection, 'n0', { gl: 1 }), B(s.handled15 ? s.glAfterDeflection / s.handled15 : 0, 'pct', { gl: 1 }), B(notes[k.no] || '', 'txt', { input: 'note', key: k.no })]);
+    t.pipe += k.lineFill || 0; t.inv += s.inventory; t.hand += s.handled15; t.gl += s.gl15; t.eff += s.deflEffect; t.after += s.glAfterDeflection;
+  }
+  rows.push([], [T('TOTAL', 'txt'), T('', 'txt'), T(t.pipe, 'n0'), T(t.inv, 'n0'), T(t.hand, 'n0'), T(t.gl, 'n0', { gl: 1 }), T(t.hand ? t.gl / t.hand : 0, 'pct', { gl: 1 }), T(null, 'txt'), T(null, 'txt'), T(null, 'txt'), T(null, 'txt'),
+    T(t.eff, 'n0'), T(t.after, 'n0', { gl: 1 }), T(t.hand ? t.after / t.hand : 0, 'pct', { gl: 1 }), T('', 'txt')]);
+  rows.push([], [C('SUMMARY:', { k: 'title' })], ['product', 'LINE FILL', 'Inventory', 'volume handled', 'GL', '%'].map((v) => H(v)));
+  const pt = { pipe: 0, inv: 0, hand: 0, gl: 0 };
+  for (const p of ['DIESEL', 'MOGAS', 'ETHANOL', 'CME'].filter((x) => P[x])) {
+    const o = P[p], pipe = L.filter((l) => l.tank.product === p).reduce((a, l) => a + (l.tank.lineFill || 0), 0);
+    rows.push([B(p, 'txt', { b: 1 }), B(pipe, 'n0'), B(o.inventory, 'n0'), B(o.handled, 'n0'), B(o.gl, 'n0', { gl: 1 }), B(o.glPct / 100, 'pct', { gl: 1 })]);
+    pt.pipe += pipe; pt.inv += o.inventory; pt.hand += o.handled; pt.gl += o.gl;
+  }
+  rows.push([T('TOTAL', 'txt'), T(pt.pipe, 'n0'), T(pt.inv, 'n0'), T(pt.hand, 'n0'), T(pt.gl, 'n0', { gl: 1 }), T(pt.hand ? pt.gl / pt.hand : 0, 'pct', { gl: 1 })]);
+  rows.push([], [C('DAILY TANK GAINS AND LOSSES', { k: 'title' })], [C('DATE:'), C(meta.reportDate)],
+    ['date', 'tanks', 'products', 'inventory', 'volume handled', 'G/L', '%', 'STATUS', 'remarks'].map((v) => H(v)));
+  for (const l of L) {
+    const s = l.summary, day = l.rows.filter((r) => r.ev.date === meta.reportDate), snd = day.find((r) => r.ev.type === 'sounding'), moved = day.some((r) => r.ev.type !== 'sounding');
+    rows.push([B(meta.reportDate, 'date'), B('TANK ' + l.tank.no, 'txt'), B(l.tank.product, 'txt'), B(s.inventory, 'n0'), B(s.handled15, 'n0'), B(snd ? snd.gl.c15 : null, 'n0', { gl: 1 }),
+      B(snd && s.handled15 ? snd.gl.c15 / s.handled15 : null, 'pct', { gl: 1 }), B(tankStatus(s, meta).label.toUpperCase(), 'txt'), B(moved ? 'MOVING' : 'NON MOVING', 'txt')]);
+  }
+  return { name: 'SUMMARY', widths: [8, 11, 12, 14, 15, 11, 11, 14, 14, 11, 11, 12, 11, 9, 44], rows: rows.map((r) => pad(r, n)), n };
+}
+
+/* one column of the tank sheet: [group, heading, sub-heading, format, width, value(row, tank)] */
+const pipeOf = (r, t) => t.lineFill || 0;
+const bookAir = (r) => (r.ev.type === 'sounding' ? r.book.air : r.adjusted.air), bookC = (r) => (r.ev.type === 'sounding' ? r.book.c15 : r.adjusted.c15);
+const isSnd = (r) => r.ev.type === 'sounding';
+const TCOLS = [
+  ['TRANSACTION PARTICULARS', 'Date', null, 'date', 11, (r) => r.ev.date],
+  ['TRANSACTION PARTICULARS', 'Particulars', null, 'txt', 30, (r, t) => (r.ev.label && r.ev.type !== 'sale' ? r.ev.label : { opening: 'OPENING BALANCE', sounding: 'SOUNDING', receipt: 'VESSEL', sale: r.ev.ticket ? `SALES – LOADING TRUCK · TKT #${r.ev.ticket}` : 'SALES – LOADING TRUCK',
+    transfer_out: `TANK TRANSFER ${t.no} TO ${r.ev.pair}`, transfer_in: `TANK TRANSFER ${r.ev.pair} TO ${t.no}`, pig_in: 'CARGOLINE PIGGING', pig_out: 'CARGOLINE PIGGING' }[r.ev.type] || r.ev.type)],
+  ['TRANSACTION PARTICULARS', 'Product type', null, 'txt', 10, (r, t) => t.product],
+  ['TRANSACTION PARTICULARS', 'Inventory on duty', null, 'txt', 10, (r) => r.ev.onDuty || ''],
+  ['TRANSACTION PARTICULARS', 'Soundings in mm', null, 'n0', 10, (r) => (isSnd(r) ? r.ev.mm : null)],
+  ['TRANSACTION PARTICULARS', 'Reference height in mm', null, 'n0', 11, (r, t) => (isSnd(r) ? r.ev.refMeasured : r.ev.type === 'opening' ? t.refCalib : null)],
+  ['PRODUCT SPECS', 'Density', null, 'n3', 8, (r, t) => (r.ev.temp != null ? r.ev.density ?? t.density : null)],
+  ['PRODUCT SPECS', 'Temp', null, 'n1', 7, (r) => r.ev.temp ?? null],
+  ['PRODUCT SPECS', 'VCF', null, 'n4', 8, (r) => (r.ev.temp != null ? r.vcf : null)],
+  ['PURCHASES / INCOMING PARTICULARS', 'ETRD (BIR)', null, 'txt', 12, (r) => r.ev.etrd || ''],
+  ['PURCHASES / INCOMING PARTICULARS', 'WC (BIR)', null, 'txt', 12, (r) => r.ev.wcBir || ''],
+  ['PURCHASES / INCOMING PARTICULARS', 'DR', null, 'txt', 10, (r) => r.ev.drBir || ''],
+  ['PURCHASES / INCOMING PARTICULARS', 'RR', null, 'txt', 10, (r) => r.ev.rr || ''],
+  ['PURCHASES / INCOMING PARTICULARS', 'Supplier / Vessel', null, 'txt', 22, (r) => (r.ev.type === 'receipt' ? [r.ev.supplier, r.ev.vessel].filter(Boolean).join(' / ') : '')],
+  ['PURCHASES / INCOMING PARTICULARS', 'Plate no. / Voyage #', null, 'txt', 12, (r) => (r.ev.type === 'receipt' ? r.ev.voyage || '' : '')],
+  ['VOLUME RECEIPT', 'Volume received', 'AIR', 'n0', 12, (r) => r.rec?.air ?? null], ['VOLUME RECEIPT', 'Volume received', '15C', 'n0', 12, (r) => r.rec?.c15 ?? null],
+  ['DISPATCHED PARTICULARS', 'Name', null, 'txt', 24, (r) => r.ev.customer || ''], ['DISPATCHED PARTICULARS', 'Address', null, 'txt', 18, (r) => r.ev.address || ''],
+  ['DISPATCHED PARTICULARS', 'WC', null, 'txt', 14, (r) => r.ev.wc || ''], ['DISPATCHED PARTICULARS', 'SO', null, 'txt', 14, (r) => r.ev.so || ''],
+  ['DISPATCHED PARTICULARS', 'Delivery receipt number', null, 'txt', 12, (r) => r.ev.dr || ''], ['DISPATCHED PARTICULARS', 'Driver', null, 'txt', 12, (r) => r.ev.driver || ''],
+  ['DISPATCHED PARTICULARS', 'Plate no.', null, 'txt', 10, (r) => r.ev.plate || ''],
+  ['DISPATCHED', 'Volume ordered / dispatched', 'AIR', 'n0', 12, (r) => r.disp?.air ?? null], ['DISPATCHED', 'Volume ordered / dispatched', '15C', 'n0', 12, (r) => r.disp?.c15 ?? null],
+  ['BOOK INVENTORY', 'Balance', 'AIR', 'n0', 13, (r, t) => bookAir(r)], ['BOOK INVENTORY', 'Balance', '15C', 'n0', 13, (r, t) => bookC(r)],
+  ['BOOK INVENTORY', 'Pipeline', 'AIR', 'n0', 10, (r, t) => pipeOf(r, t)], ['BOOK INVENTORY', 'Pipeline', '15C', 'n0', 10, (r, t) => pipeOf(r, t) * r.vcf],
+  ['BOOK INVENTORY', 'Book inventory balance', 'AIR', 'n0', 14, (r, t) => bookAir(r) + pipeOf(r, t)], ['BOOK INVENTORY', 'Book inventory balance', '15C', 'n0', 14, (r, t) => bookC(r) + pipeOf(r, t) * r.vcf],
+  ['ACTUAL INVENTORY BALANCE', 'Actual resounding', 'AIR', 'n0', 13, (r, t) => (isSnd(r) ? volumeFromSounding(t, r.ev.mm) : null)], ['ACTUAL INVENTORY BALANCE', 'Actual resounding', '15C', 'n0', 13, (r, t) => (isSnd(r) ? volumeFromSounding(t, r.ev.mm) * r.vcf : null)],
+  ['ACTUAL INVENTORY BALANCE', 'Add: pipeline', 'AIR', 'n0', 10, (r, t) => (isSnd(r) ? pipeOf(r, t) : null)], ['ACTUAL INVENTORY BALANCE', 'Add: pipeline', '15C', 'n0', 10, (r, t) => (isSnd(r) ? pipeOf(r, t) * r.vcf : null)],
+  ['ACTUAL INVENTORY BALANCE', 'Less: water', 'AIR', 'n0', 9, (r) => (isSnd(r) ? r.ev.water || 0 : null)], ['ACTUAL INVENTORY BALANCE', 'Less: water', '15C', 'n0', 9, (r) => (isSnd(r) ? (r.ev.water || 0) * r.vcf : null)],
+  ['ACTUAL INVENTORY BALANCE', 'Actual inventory', 'AIR', 'n0', 14, (r, t) => (isSnd(r) ? r.actual.air + pipeOf(r, t) : null)], ['ACTUAL INVENTORY BALANCE', 'Actual inventory', '15C', 'n0', 14, (r, t) => (isSnd(r) ? r.actual.c15 + pipeOf(r, t) * r.vcf : null)],
+  ['ACTUAL INVENTORY BALANCE', 'Gains / (loss)', 'AIR', 'n0', 11, (r) => (isSnd(r) ? r.gl.air : null), 1], ['ACTUAL INVENTORY BALANCE', 'Gains / (loss)', '15C', 'n0', 11, (r) => (isSnd(r) ? r.gl.c15 : null), 1],
+  ['ACTUAL INVENTORY BALANCE', 'Adjusted inventory balance', 'AIR', 'n0', 14, (r) => r.adjusted.air], ['ACTUAL INVENTORY BALANCE', 'Adjusted inventory balance', '15C', 'n0', 14, (r) => r.adjusted.c15],
+];
+function tankGrid(no) {
+  const t = store.tank(no), l = buildLedger(t, store.events()), s = l.summary, n = TCOLS.length, { month, y } = RD();
+  const g1 = [], g2 = [], g3 = [];
+  for (let i = 0; i < n; i++) {
+    const [grp, h, sub] = TCOLS[i];
+    if (i && TCOLS[i - 1][0] === grp) g1.push(null); else { let c = 1; while (i + c < n && TCOLS[i + c][0] === grp) c++; g1.push(H(grp, { cs: c })); }
+    if (sub) {
+      if (i && TCOLS[i - 1][1] === h && TCOLS[i - 1][2]) g2.push(null); else { let c = 1; while (i + c < n && TCOLS[i + c][1] === h && TCOLS[i + c][2]) c++; g2.push(H(h, { cs: c })); }
+      g3.push(H(sub));
+    } else { g2.push(H(h, { rs: 2 })); g3.push(null); }
+  }
+  const rows = [[C('PA FUEL 118', { k: 'title' })], [C('TANK MOVEMENT', { k: 'title' })], [C('FOR THE MONTH OF ' + month + ' ' + y, { k: 'title' })], [C('TANK: ' + t.no, { k: 'title' })], [C('PRODUCT: ' + t.product, { k: 'title' })], [C('PORT:')], [], g1, g2, g3];
+  const head = rows.length;
+  for (const r of l.rows) rows.push(TCOLS.map(([, , , f, , get, gl]) => { const v = get(r, t); return { v: v === '' ? null : v, f, k: isSnd(r) ? 'snd' : 'b', gl: gl ? 1 : 0 }; }));
+  const sums = { 'Volume received|AIR': s.received.air, 'Volume received|15C': s.received.c15, 'Volume ordered / dispatched|AIR': s.dispatched.air, 'Volume ordered / dispatched|15C': s.dispatched.c15, 'Gains / (loss)|AIR': s.glAir, 'Gains / (loss)|15C': s.gl15True };
+  rows.push(TCOLS.map(([, h, sub, f], i) => { const key = h + '|' + sub; return i === 0 ? T('MONTH TOTAL', 'txt') : T(key in sums ? sums[key] : null, f === 'n0' ? 'n0' : 'txt', { gl: /Gains/.test(h) ? 1 : 0 }); }));
+  return { name: `${t.product} TANK ${t.no}`, widths: TCOLS.map((c) => c[4]), rows, n, freeze: head, tankNo: t.no, sticky: 6 };
+}
+
+/* ----- draw a grid on screen ----- */
+const NF = { n0: (v) => fmt0(v), n1: (v) => fmt1(v), n3: (v) => Number(v).toFixed(3), n4: (v) => Number(v).toFixed(4), pct: (v) => (Number(v) * 100).toFixed(2) + '%', date: (v) => esc(v) };
+function cellText(c) {
+  if (c.input === 'thru') return `<input class="cellin" data-thru="${esc(c.key)}" type="number" min="0" value="${esc(c.v ?? '')}" aria-label="Daily thruput for ${esc(c.key)}">`;
+  if (c.input === 'note') return `<input class="cellin wide" data-note="${esc(c.key)}" value="${esc(c.v ?? '')}" placeholder="remarks" aria-label="Remarks for tank ${esc(c.key)}">`;
+  if (c.v === null || c.v === undefined || c.v === '') return '';
+  return c.f && NF[c.f] ? NF[c.f](c.v) : esc(c.v);
+}
+function gridHtml(g) {
+  const sc = g.sticky || 0; let hdrOpen = true, hdrSeen = false;
+  const body = g.rows.map((r) => {
+    if (r[0] && (r[0].k === 'title' || r[0].k === 'note')) return `<tr><td class="k-${r[0].k}" colspan="${g.n}">${esc(r[0].v)}</td></tr>`;
+    const isHdr = r.some((c) => c && c.k === 'hdr');
+    let cls = '';
+    if (isHdr && hdrOpen) { cls = 'hr'; hdrSeen = true; } else if (hdrSeen) hdrOpen = false;
+    return `<tr class="${cls}">${r.map((c, ci) => {
+      if (c === null) return '';
+      const num = c.f && c.f !== 'txt' && c.f !== 'date', gl = c.gl && typeof c.v === 'number' ? glClass(c.f === 'pct' ? c.v * 1e6 : c.v) : '';
+      return `<td class="k-${c.k || 'x'} ${num ? 'num' : ''} ${c.a ? 'a-' + c.a : ''} ${gl} ${c.b ? 'bold' : ''} ${ci < sc ? 'stk' : ''}" data-ci="${ci}" ${c.rs > 1 ? `rowspan="${c.rs}"` : ''} ${c.cs > 1 ? `colspan="${c.cs}"` : ''}>${cellText(c)}</td>`;
+    }).join('')}</tr>`;
+  }).join('');
+  return `<div class="tablewrap sheetwrap"><table class="sheet" data-sticky="${sc}"><tbody>${body}</tbody></table></div>`;
+}
+/* Freeze the column-header rows at the top and the first columns on the left (positions are measured from the drawn table). */
+function stickGrid() {
+  $$('table.sheet').forEach((tb) => {
+    const sc = Number(tb.dataset.sticky) || 0;
+    let top = 0;
+    $$('tr.hr', tb).forEach((tr) => { $$('td', tr).forEach((td) => { td.classList.add('stt'); td.style.top = top + 'px'; }); top += tr.getBoundingClientRect().height; });
+    if (sc) {
+      const probe = $$('tr', tb).find((tr) => !tr.classList.contains('hr') && $$('td.stk', tr).length === sc);
+      if (probe) {
+        const lefts = {}; $$('td.stk', probe).forEach((td) => { lefts[td.dataset.ci] = Math.round(td.getBoundingClientRect().left - tb.getBoundingClientRect().left); });
+        $$('td.stk', tb).forEach((td) => {
+          let l = lefts[td.dataset.ci];
+          if (l === undefined) l = Math.min(...Object.keys(lefts).map(Number).filter((k) => k >= Number(td.dataset.ci)).map((k) => lefts[k]).concat([0]));
+          td.style.left = l + 'px';
+        });
+      }
+    }
+  });
+}
+
+/* ----- the Excel file ----- */
+const XF = { n0: '#,##0;-#,##0', n1: '#,##0.0', n3: '0.000', n4: '0.0000', pct: '0.00%', date: 'yyyy-mm-dd' };
+function writeSheet(wb, g) {
+  const ws = wb.addWorksheet(g.name.slice(0, 31), { views: g.freeze ? [{ state: 'frozen', xSplit: g.sticky || 2, ySplit: g.freeze + 3 }] : [], pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  g.widths.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  const thin = { style: 'thin', color: { argb: 'FFB8C2BA' } }, merges = [];
+  g.rows.forEach((r, ri) => r.forEach((c, ci) => {
+    if (c === null) return;
+    const cell = ws.getCell(ri + 1, ci + 1);
+    if (c.v !== null && c.v !== undefined && c.v !== '') cell.value = c.f === 'date' ? new Date(c.v + 'T00:00:00Z') : c.v;
+    if (c.f && XF[c.f]) cell.numFmt = XF[c.f];
+    if (c.k === 'title') cell.font = { bold: true, size: 12 };
+    else if (c.k === 'note') cell.font = { italic: true, color: { argb: 'FF9A5B00' } };
+    else if (c.k) {
+      cell.border = { top: thin, left: thin, bottom: thin, right: thin };
+      if (c.k === 'hdr') { cell.font = { bold: true }; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE1EFDC' } }; cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; }
+      if (c.k === 'snd') { cell.font = { bold: true }; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE9F7' } }; }
+      if (c.k === 'tot') { cell.font = { bold: true }; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF1EC' } }; }
+      if (c.b) cell.font = { bold: true };
+    }
+    if (c.rs > 1 || c.cs > 1) merges.push([ri + 1, ci + 1, ri + (c.rs || 1), ci + (c.cs || 1)]);
+  }));
+  merges.forEach((m) => ws.mergeCells(...m));
+}
+async function loadExcelJS() {
+  if (window.ExcelJS) return window.ExcelJS;
+  await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js'; s.onload = ok; s.onerror = () => no(new Error('Could not load the Excel library. Check your connection.')); document.head.appendChild(s); });
+  return window.ExcelJS;
+}
+async function exportExcel(btn) {
+  const label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing…';
+  try {
+    const X = await loadExcelJS(), wb = new X.Workbook(), { y, d, month } = RD();
+    wb.creator = 'PA FUEL 118 TMR';
+    [invGrid(), sumGrid(), ...DATA.tanks.map((t) => tankGrid(t.no))].forEach((g) => writeSheet(wb, g));
+    const buf = await wb.xlsx.writeBuffer();
+    const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); const a = document.createElement('a'); a.href = url; a.download = `${y}_${month}_${d}_TMR.xlsx`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+    toast('Excel file ready.');
+  } catch (e) { if (e && e.code === 'declined') { /* viewer said no */ } else toast('Could not export: ' + (e && e.message || e)); }
+  btn.disabled = false; btn.textContent = label;
+}
+
+function report(arg) {
+  const L = DATA.tanks, sel = /^tank-(\d+)$/.test(arg || '') ? Number(arg.slice(5)) : null, tab = sel ? 'tank' : arg === 'summary' ? 'summary' : 'balance';
+  const g = tab === 'tank' ? tankGrid(sel) : tab === 'summary' ? sumGrid() : invGrid();
+  main().innerHTML = `
+    <div class="toolbar"><div class="grow"><h1>Report</h1><span class="muted">${esc(meta.period)} · as of ${esc(meta.reportDate)} · same sheets as your Excel TMR</span></div>
+      <button class="btn primary" id="xl" type="button">Export to Excel</button></div>
+    <div class="tabsbar"><a href="#tmr-report-balance" class="${tab === 'balance' ? 'on' : ''}">Inventory balance</a><a href="#tmr-report-summary" class="${tab === 'summary' ? 'on' : ''}">Gains &amp; losses summary</a>
+      <a href="#tmr-report-tank-${sel || L[0].no}" class="${tab === 'tank' ? 'on' : ''}">Tank movement</a></div>
+    ${tab === 'tank' ? `<div class="toolbar"><label style="flex-direction:row;align-items:center;gap:8px">Tank <select id="rt">${tankOptions(sel)}</select></label>
+      <span class="muted">One sheet per tank, with the same column groups as the Excel sheet.</span></div>` : ''}
+    ${tab === 'balance' ? dayWarn() : ''}
+    ${gridHtml(g)}
+    <p class="muted" style="font-size:12px">The Excel file has all sheets: INVENTORY BALANCE, SUMMARY and one sheet for each of the ${L.length} tanks. ${tab === 'balance' ? 'Daily thruput is typed in here (the numbers come from your sheet). Day supply = volume handled ÷ daily thruput, the way your sheet works it out.' : ''}${tab === 'summary' ? 'Type the reason for a gain or loss in the remarks column. It is saved here and goes into the Excel file. ' : ''}</p>`;
+  $('#xl').onclick = (e) => exportExcel(e.currentTarget);
+  stickGrid(); if (document.fonts && document.fonts.ready) document.fonts.ready.then(stickGrid);
+  const rt = $('#rt'); if (rt) rt.onchange = () => (location.hash = '#tmr-report-tank-' + rt.value);
+  $$('[data-thru]').forEach((i) => (i.onchange = () => { store.setNote('thru:' + i.dataset.thru, i.value); report(arg); }));
+  $$('[data-note]').forEach((i) => (i.onchange = () => { store.setNote(i.dataset.note, i.value); toast('Remark saved.'); }));
+}
+
+
+/* =====================================================================
+   SOUNDINGS & RECEIPTS: one page that holds the two buttons. The forms open on top of it.
+   ===================================================================== */
+function ops(arg) {
+  const L = ledgers(), today = meta.today, ev = store.events();
+  const doneToday = new Set(ev.filter((e) => e.type === 'sounding' && e.date === today).map((e) => e.tank));
+  const recent = ev.filter((e) => ['sounding', 'receipt', 'transfer_out'].includes(e.type)).sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || ''))).slice(0, 10);
+  main().innerHTML = `
+    <div class="pagehead"><div><h1>Tanks</h1><span class="muted">Book balance, today's sounding and gain / loss for each tank. Open a tank for its ledger. Dispatches arrive by themselves from loading tickets (see the <a href="#tmr-log">Log</a>).</span></div></div>
+    <div class="bigbtns">
+      <button class="bigbtn" type="button" data-open="sounding"><b>+ Daily sounding</b><span>Dipstick reading for one tank. Shows the gain / loss before you save.</span></button>
+      <button class="bigbtn" type="button" data-open="receipt"><b>+ Tank movement</b><span>Vessel receipt, tank to tank transfer or cargoline pigging.</span></button>
+    </div>
+    <section class="panel"><div class="toolbar" style="margin-bottom:6px"><h2 class="grow" style="margin:0">All tanks · ${esc(today)}</h2><span class="chip ${doneToday.size === L.length ? 'ok' : 'missing'}">${doneToday.size} of ${L.length} soundings done today</span></div>
+      <div class="tablewrap"><table><thead><tr><th>Tank</th><th>Product</th><th class="num">Book now (AIR)</th><th class="num">Fill</th><th>Last sounding</th><th class="num">GL 15°C</th><th class="num">GL %</th><th>Status</th><th>Today</th><th></th></tr></thead><tbody>
+      ${L.map((l) => { const s = l.summary, ok = doneToday.has(l.tank.no), st = tankStatus(s, meta); return `<tr><td><a href="#tmr-ledger-${l.tank.no}"><b>Tank ${l.tank.no}</b></a></td><td>${productChip(l.tank.product)}</td>
+        <td class="num">${fmt0(s.inventory)}</td><td class="num">${((s.inventory / l.tank.capacity) * 100).toFixed(0)}%</td>
+        <td>${esc(s.lastSounding || '—')}${s.lastMm != null ? ' · ' + fmt0(s.lastMm) + ' mm' : ''}</td><td class="num ${glClass(s.gl15)}">${fmtSigned(s.gl15)}</td><td class="num ${glClass(s.gl15)}">${fmtPct(s.glPct)}</td>
+        <td>${statusChip(st)}</td><td>${ok ? '<span class="chip ok">Done</span>' : '<span class="chip missing">Not yet</span>'}</td>
+        <td><button class="btn sm" type="button" data-open="sounding" data-tank="${l.tank.no}">+ Sounding</button> <button class="btn sm" type="button" data-open="receipt" data-tank="${l.tank.no}">+ Receipt</button></td></tr>`; }).join('')}</tbody></table></div></section>
+    <section class="panel"><div class="toolbar" style="margin-bottom:6px"><h2 class="grow" style="margin:0">Recent entries</h2><a href="#tmr-log">Open the log</a></div><div class="tablewrap"><table><thead><tr><th>Date</th><th>Time</th><th>Tank</th><th>Entry</th></tr></thead><tbody>
+      ${recent.map((e) => `<tr><td>${esc(e.date)}</td><td>${esc(e.time || '')}</td><td><a href="#tmr-ledger-${e.tank}">Tank ${e.tank}</a></td><td>${describe(e)}</td></tr>`).join('')}</tbody></table></div></section>
+  `;
+  const m = /^(sounding|receipt)(?:-(\d+))?$/.exec(arg || '');
+  if (m) openForm(m[1], m[2] ? Number(m[2]) : undefined);
+}
+
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-open]'); if (b) openForm(b.dataset.open, b.dataset.tank ? Number(b.dataset.tank) : undefined); });
+window.addEventListener('hashchange', route);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeModal(); } });
+buildNav(); route();
+})();
