@@ -714,7 +714,7 @@ function report(arg) {
   const L = DATA.tanks, sel = /^tank-(\d+)$/.test(arg || '') ? Number(arg.slice(5)) : null, tab = sel ? 'tank' : arg === 'summary' ? 'summary' : 'balance';
   const g = tab === 'tank' ? tankGrid(sel) : tab === 'summary' ? sumGrid() : invGrid();
   main().innerHTML = `
-    <div class="toolbar"><div class="grow"><h1>Report</h1><span class="muted">${esc(meta.period)} · as of ${esc(meta.reportDate)} · same sheets as your Excel TMR</span></div>
+    <div class="toolbar"><div class="grow"><h1>Report</h1><span class="muted">${esc(meta.period)} · as of ${esc(meta.reportDate)} </span></div>
       <button class="btn primary" id="xl" type="button">Export to Excel</button></div>
     <div class="tabsbar"><a href="#tmr-report-balance" class="${tab === 'balance' ? 'on' : ''}">Inventory balance</a><a href="#tmr-report-summary" class="${tab === 'summary' ? 'on' : ''}">Gains &amp; losses summary</a>
       <a href="#tmr-report-tank-${sel || L[0].no}" class="${tab === 'tank' ? 'on' : ''}">Tank movement</a></div>
