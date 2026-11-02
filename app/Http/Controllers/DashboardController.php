@@ -8,7 +8,7 @@ use DateTimeZone;
 
 class DashboardController extends LegacyController
 {
-    protected array $libs = ['common_lib'];
+    protected array $libs = ['common_lib', 'loading_docs_lib'];
 
     public function index(Request $request)
     {
@@ -116,6 +116,10 @@ class DashboardController extends LegacyController
                 $d = substr((string)($t['date'] ?? $t['created_at'] ?? ''), 0, 10);
                 return $d === $today;
             }));
+
+            /* Status follows what the operator did: ticket created -> LOADING TICKET CREATED; WC + all DRs printed -> COMPLETED */
+            $pfStatus = ld_status_map(array_map(function ($t) { return (int)($t['no'] ?? 0); }, $recentToday));
+            foreach ($recentToday as $k => $t) { $recentToday[$k]['status'] = $pfStatus[(int)($t['no'] ?? 0)] ?? 'LOADING TICKET CREATED'; }
 
             $defaultPw = false;
 

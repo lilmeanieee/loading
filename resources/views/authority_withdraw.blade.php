@@ -128,8 +128,8 @@ button.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
         ob_start(); ?>
 <div class="co-panel" role="tabpanel" data-i="<?= $i ?>"<?= $on ? '' : ' hidden' ?>>
 <h3>HEADER</h3><div class="grid">
- <div><label>Company Name *</label><input name="companies[<?= $i ?>][company_name]" maxlength="80" value="<?= $val('company_name') ?>"></div>
- <div><label>Company Address *</label><input name="companies[<?= $i ?>][company_address]" maxlength="100" value="<?= $val('company_address') ?>"></div>
+ <div><label>Company/Destination Name *</label><input name="companies[<?= $i ?>][company_name]" maxlength="80" value="<?= $val('company_name') ?>"></div>
+ <div><label>Company/Destination Address *</label><input name="companies[<?= $i ?>][company_address]" maxlength="100" value="<?= $val('company_address') ?>"></div>
  <div><label>Date of Pick-up *</label><input type="date" name="companies[<?= $i ?>][pickup_date]" value="<?= $val('pickup_date') ?>"></div>
  <div><label>Control No. *</label><input name="companies[<?= $i ?>][control_no]" maxlength="30" placeholder="e.g. 2026-062" value="<?= $val('control_no') ?>"></div>
 </div>
@@ -196,9 +196,9 @@ button.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
  <div><label>Plate # <span style="color:#b91c1c">*</span></label><input name="plate_no" id="plate" list="plateList" maxlength="20" required value="{!! $v('plate_no') !!}"><datalist id="plateList"><?php foreach ($plates as $pl) { echo '<option value="' . h($pl) . '">'; } ?></datalist></div>
  <div><label>Driver</label><select name="driver" id="driverSel" style="display:none" disabled></select><input name="driver" id="driverTxt" maxlength="80" value="{!! $v('driver') !!}"></div>
  <div><label>Hauling Company</label><input name="hauling_company" id="hauler" maxlength="80" value="{!! $v('hauling_company') !!}"></div>
- <div><label>Capacity (total, L)</label><input id="capTotal" readonly></div>
+ <div><label>Capacity (total, L)</label><input id="capTotal" readonly><div id="capHint" style="font-size:11.5px;font-weight:700;margin-top:5px"></div></div>
  <div><label>Total Seals</label><input name="total_seals" id="seals" maxlength="20" value="{!! $v('total_seals') !!}"></div>
- <div><label>Destination</label><input name="destination" maxlength="80" value="{!! $v('destination') !!}"></div>
+ 
 </div>
 <div id="plateMsg" style="margin-top:8px"></div></div>
 
@@ -228,6 +228,13 @@ function render(){
   cps.forEach(function(p){var t=0;[].forEach.call(p.querySelectorAll('.vol'),function(i){t+=pint(i.value);});var e=p.querySelector('.coTotal');if(e){e.textContent=fmt(t);}});
   $('allTotalWrap').style.display=cps.length>1?'':'none';
   var cs=0;comps.forEach(function(x){cs+=x.cap;});$('capTotal').value=cs>0?fmt(cs):'';
+  var capHint=$('capHint');
+  if(capHint){
+    if(cs>0&&tot>0){
+      if(tot===cs){var ft=fitCheck();if(ft.ok){capHint.style.color='#166534';capHint.textContent='\u2713 Total volume matches the truck capacity and every compartment can be filled.';}else{capHint.style.color='#b42318';capHint.textContent=ft.short;}}
+      else{capHint.style.color='#b42318';capHint.textContent=(tot<cs?'Short by ':'Over by ')+fmt(Math.abs(cs-tot))+' L - the total volume must equal the truck capacity.';}
+    }else{capHint.textContent='';}
+  }
 }
 /* Compartment allocation is done by the Operator on the Loading Ticket. comps only keeps the registered truck's capacities for the total Capacity field. */
 function build(){render();}
@@ -396,11 +403,62 @@ $('authForm').addEventListener('input',function(e){
   if(/\[company_name\]$/.test(t.name||'')){coTabs();}
   if(coTried){coCheck();coTabs();}
 });
+/* ===== Whole-compartment fit (same rule as the server): every compartment is completely full with ONE product for ONE company ===== */
+function coGroups(){
+  var ps=coPanels(),g=[];
+  CODES.forEach(function(code){ps.forEach(function(p,idx){
+    var v=p.querySelector('.vol[data-code="'+code+'"]'),n=v?pd(v.value):0;
+    if(n>0){g.push({p:code,c:idx,v:n,name:PRODS[code].name+(ps.length>1?' ('+coName(p,idx)+')':'')});}
+  });});
+  return g;
+}
+function canMake(caps,v){
+  var reach={0:true};
+  caps.forEach(function(c){var add=[];Object.keys(reach).forEach(function(x){x=+x;if(x+c<=v){add.push(x+c);}});add.forEach(function(x){reach[x]=true;});});
+  return !!reach[v];
+}
+function fitCheck(){
+  var caps=comps.map(function(x){return x.cap;}),g=coGroups(),sum=0,tot=0;
+  caps.forEach(function(c){sum+=c;});g.forEach(function(x){tot+=x.v;});
+  if(!caps.length||!g.length||tot!==sum){return {ok:true,skip:true};}   /* a total that differs from the capacity is reported by the capacity check */
+  var multi=coPanels().length>1,list=comps.map(function(x){return '#'+x.n+' '+fmt(x.cap)+' L';}).join(', ');
+  var tail='\n\nEvery compartment must be completely full with one product'+(multi?' for one company':'')+' (it cannot be left empty, partly filled'+(multi?' or shared between companies':'')+'), so each volume must be a sum of whole compartments.\n\nTruck compartments: '+list+'.';
+  var bad=[];g.forEach(function(x){if(!canMake(caps,x.v)){bad.push(x.name+' '+fmt(x.v)+' L');}});
+  if(bad.length){return {ok:false,short:'Cannot be loaded in whole compartments: '+bad.join('; ')+'.',msg:'These volumes cannot be loaded into the truck compartments:\n'+bad.join('\n')+tail};}
+  var rem=g.map(function(x){return x.v;}),n=caps.length,failed={},nodes=0;
+  function solve(i){
+    if(i===n){return true;}
+    if(++nodes>400000){return false;}
+    var sig=i+':'+rem.join(',');
+    if(failed[sig]){return false;}
+    for(var k=0;k<rem.length;k++){
+      if(rem[k]<caps[i]){continue;}
+      rem[k]-=caps[i];
+      if(solve(i+1)){return true;}
+      rem[k]+=caps[i];
+    }
+    failed[sig]=true;return false;
+  }
+  if(!solve(0)){return {ok:false,short:'These volumes cannot all be loaded together in this truck - each volume must be a sum of whole compartments.',msg:'These volumes cannot all be loaded together in this truck.'+tail};}
+  return {ok:true};
+}
+function fitAlert(msg){
+  if(window.pfAlert){pfAlert(msg,{type:'error',title:'Volumes do not fit the truck compartments'});}else{alert(msg);}
+}
+function capMismatch(all,cap){
+  var msg='ALL COMPANIES TOTAL ('+fmt(all)+' L) must equal the truck Capacity ('+fmt(cap)+' L).\n\n'+(all<cap?'Short by ':'Over by ')+fmt(Math.abs(cap-all))+' L. Adjust the requested volumes so they add up to the truck capacity.';
+  if(window.pfAlert){pfAlert(msg,{type:'error',title:'Total does not match truck capacity'});}else{alert(msg);}
+}
 $('authForm').addEventListener('submit',function(e){
   coTried=true;var c=coCheck();
   if(c.msgs.length){e.preventDefault();coShow(c.first);alert(c.msgs.join('\n'));return;}   /* red tabs show where information is missing */
   coTabs();
   if($('plate').value.trim()===''){e.preventDefault();alert('Plate # is required.');$('plate').focus();return;}
+  var capSum=0;comps.forEach(function(x){capSum+=x.cap;});
+  var allSum=0,rq=requested();CODES.forEach(function(k){allSum+=rq[k];});
+  if(capSum>0&&allSum!==capSum){e.preventDefault();capMismatch(allSum,capSum);return;}
+  var ft=fitCheck();
+  if(!ft.ok){e.preventDefault();fitAlert(ft.msg);return;}
 });
 coTabs();
 (function(){

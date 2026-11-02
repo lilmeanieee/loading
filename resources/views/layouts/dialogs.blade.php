@@ -66,7 +66,7 @@
     var prev = document.activeElement;
     var isAsk = job.mode === 'confirm';
     var danger = isAsk && /delete|remove|decline|reject|clear|discard|cannot be undone|can't be undone/i.test(job.msg);
-    var type = isAsk ? 'ask' : kindOf(job.msg);
+    var type = isAsk ? 'ask' : (job.type || kindOf(job.msg));
 
     var ov = el('div', 'pfd-ov t-' + type + (danger ? ' is-danger' : ''));
     var box = el('div', 'pfd-box');
@@ -147,7 +147,7 @@
     });
   }
 
-  window.pfAlert = function (msg, opts) { opts = opts || {}; return show({ mode: 'alert', msg: msg, title: opts.title, okText: opts.okText }); };
+  window.pfAlert = function (msg, opts) { opts = opts || {}; return show({ mode: 'alert', msg: msg, title: opts.title, okText: opts.okText, type: opts.type }); };
   window.pfConfirm = function (msg, opts) { opts = opts || {}; return show({ mode: 'confirm', msg: msg, title: opts.title, okText: opts.okText, cancelText: opts.cancelText }); };
 
   window.alert = function (msg) { window.pfAlert(msg === undefined ? '' : msg); };
