@@ -739,7 +739,7 @@ function ops(arg) {
   const doneToday = new Set(ev.filter((e) => e.type === 'sounding' && e.date === today).map((e) => e.tank));
   const recent = ev.filter((e) => ['sounding', 'receipt', 'transfer_out'].includes(e.type)).sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || ''))).slice(0, 10);
   main().innerHTML = `
-    <div class="pagehead"><div><h1>Tanks</h1><span class="muted">Book balance, today's sounding and gain / loss for each tank. Open a tank for its ledger. Dispatches arrive by themselves from loading tickets (see the <a href="#tmr-log">Log</a>).</span></div></div>
+    <div class="pagehead"><div><h1>Tanks</h1><span class="muted"> </span></div></div>
     <div class="bigbtns">
       <button class="bigbtn" type="button" data-open="sounding"><b>+ Daily sounding</b><span>Dipstick reading for one tank. Shows the gain / loss before you save.</span></button>
       <button class="bigbtn" type="button" data-open="receipt"><b>+ Tank movement</b><span>Vessel receipt, tank to tank transfer or cargoline pigging.</span></button>
