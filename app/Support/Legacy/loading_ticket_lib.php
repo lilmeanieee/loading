@@ -19,6 +19,9 @@
     const LT_START_NUMBER = 1;    // first ticket number if no tickets exist yet (tickets then continue from the latest)
     const LT_TZ           = 'Asia/Manila';
     const LT_DATA_DIR     = APP_DATA;
+    const LT_TRUCKDOC_DIR = APP_DATA . '/truck_docs';
+    /* Optional truck certificates: key => label. Each has <key>_expiry (date) and <key>_file (uploaded document). */
+    const LT_TRUCK_DOCS   = ['or' => 'Official Receipt (OR)', 'cr' => 'Certificate of Registration (CR)', 'cal' => 'Calibration certificate'];
     const LT_LOGO         = 'assets/logo.webp';
     const LT_DEFAULT_PREPARED = 'MJTL';  // Prepared by (Operating Assistant) - editable on the form
     const LT_DEFAULT_INSP1 = 'RJC';      // Inspected by O/OA
@@ -91,6 +94,13 @@
             $truckColumns = $db->query("SHOW COLUMNS FROM trucks")->fetchAll(PDO::FETCH_ASSOC);
             $truckColumnNames = array_map(static function ($column) { return (string)($column['Field'] ?? $column['field'] ?? ''); }, $truckColumns);
             if (!in_array('expiry_date', $truckColumnNames, true)) $db->exec('ALTER TABLE trucks ADD COLUMN expiry_date DATE NULL');
+            /* Hauler address (required for new/edited trucks; older trucks stay empty until edited). Used on the DR / WC. */
+            if (!in_array('hauler_address', $truckColumnNames, true)) $db->exec('ALTER TABLE trucks ADD COLUMN hauler_address VARCHAR(150) NULL');
+            /* Optional certificates: OR / CR / Calibration expiry date + uploaded file reference (JSON). */
+            foreach (array_keys(LT_TRUCK_DOCS) as $dk) {
+                if (!in_array($dk . '_expiry', $truckColumnNames, true)) $db->exec('ALTER TABLE trucks ADD COLUMN ' . $dk . '_expiry DATE NULL');
+                if (!in_array($dk . '_file', $truckColumnNames, true)) $db->exec('ALTER TABLE trucks ADD COLUMN ' . $dk . '_file VARCHAR(400) NULL');
+            }
         } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; }
             error_log('[PA FUEL truck expiry column migration] ' . $e->getMessage());
         }
@@ -121,14 +131,77 @@
     function lt_locked(callable $fn) { return $fn(); }
     function lt_backup(string $name): void {}
     function lt_write_atomic(string $name, string $content): void { throw new RuntimeException('Direct text storage is disabled; use MySQL.'); }
+    /* ===== Truck certificates (OR / CR / Calibration): optional expiry date + optional file ===== */
+    function lt_truck_doc_cols(array $r): array {
+        $o = [];
+        foreach (array_keys(LT_TRUCK_DOCS) as $p) {
+            $o[$p . '_expiry'] = lt_expiry_norm($r[$p . '_expiry'] ?? '');
+            $f = json_decode((string)($r[$p . '_file'] ?? ''), true);
+            $o[$p . '_file'] = (is_array($f) && !empty($f['stored']) && preg_match('/^[a-f0-9]{32}\.(pdf|doc|docx|jpg|jpeg|png)$/', (string)$f['stored']))
+                ? ['stored' => (string)$f['stored'], 'name' => (string)($f['name'] ?? 'document'), 'size' => (int)($f['size'] ?? 0), 'ext' => (string)($f['ext'] ?? '')]
+                : null;
+        }
+        return $o;
+    }
+    /* Validates ONE optional uploaded file (nothing is moved yet). Returns [validated|null, error|null]. */
+    function lt_truck_doc_store(string $field, string $label): array {
+        if (empty($_FILES[$field]) || !is_array($_FILES[$field]) || is_array($_FILES[$field]['name'] ?? null)) { return [null, null]; }
+        $f = $_FILES[$field]; $err = (int)($f['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_NO_FILE) { return [null, null]; }
+        if ($err !== UPLOAD_ERR_OK) { return [null, $label . ' file could not be uploaded (error ' . $err . '). Maximum size is 5 MB.']; }
+        $tmp = (string)($f['tmp_name'] ?? ''); $size = (int)($f['size'] ?? 0);
+        if (!is_uploaded_file($tmp)) { return [null, $label . ': invalid upload.']; }
+        if ($size < 1 || $size > AUTH_MAX_FILE) { return [null, $label . ' file must be between 1 byte and 5 MB.']; }
+        $safe = auth_safe_name((string)($f['name'] ?? ''));
+        if (preg_match('/\.(php\d?|phtml|phar|exe|dll|bat|cmd|com|sh|js|jsx|html?|htaccess|vbs|ps1|jar|msi|scr|asp|aspx|cgi|pl|py)(\.|$)/i', $safe)) { return [null, $label . ': this file type is not allowed.']; }
+        $ext = strtolower(pathinfo($safe, PATHINFO_EXTENSION));
+        if (!isset(AUTH_ALLOWED[$ext])) { return [null, $label . ': only PDF, DOC, DOCX, JPG, JPEG and PNG files are allowed.']; }
+        $fh = fopen($tmp, 'rb'); $head = $fh ? (string)fread($fh, 8) : ''; if ($fh) { fclose($fh); }
+        $magic = AUTH_ALLOWED[$ext]['magic'];
+        if (substr($head, 0, strlen($magic)) !== $magic) { return [null, $label . ': the file content does not match its type.']; }
+        if (function_exists('finfo_open')) {
+            $fi = finfo_open(FILEINFO_MIME_TYPE); $mime = $fi ? (string)finfo_file($fi, $tmp) : ''; if ($fi) { finfo_close($fi); }
+            if ($mime !== '' && !in_array($mime, AUTH_ALLOWED[$ext]['mimes'], true)) { return [null, $label . ': unexpected file type (' . $mime . ').']; }
+        }
+        return [['tmp' => $tmp, 'name' => $safe, 'ext' => $ext, 'size' => $size], null];
+    }
+    /* Moves a validated upload into the private truck_docs folder. Returns the stored reference or null. */
+    function lt_truck_doc_move(array $v): ?array {
+        if (!is_dir(LT_TRUCKDOC_DIR)) { @mkdir(LT_TRUCKDOC_DIR, 0775, true); }
+        @file_put_contents(LT_TRUCKDOC_DIR . '/.htaccess', "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n");
+        @file_put_contents(LT_TRUCKDOC_DIR . '/index.html', '');
+        $stor = bin2hex(random_bytes(16)) . '.' . $v['ext'];
+        if (!move_uploaded_file($v['tmp'], LT_TRUCKDOC_DIR . '/' . $stor)) { return null; }
+        @chmod(LT_TRUCKDOC_DIR . '/' . $stor, 0640);
+        return ['stored' => $stor, 'name' => $v['name'], 'size' => $v['size'], 'ext' => $v['ext']];
+    }
+    /* Deletes stored files that were referenced in $before but are no longer referenced by any truck in $after. */
+    function lt_truck_docs_gc(array $before, array $after): void {
+        $used = [];
+        foreach ($after as $t) { foreach (array_keys(LT_TRUCK_DOCS) as $p) { if (!empty($t[$p . '_file']['stored'])) { $used[$t[$p . '_file']['stored']] = true; } } }
+        foreach ($before as $t) {
+            foreach (array_keys(LT_TRUCK_DOCS) as $p) {
+                $s = (string)($t[$p . '_file']['stored'] ?? '');
+                if ($s !== '' && !isset($used[$s]) && preg_match('/^[a-f0-9]{32}\.(pdf|doc|docx|jpg|jpeg|png)$/', $s)) { @unlink(LT_TRUCKDOC_DIR . '/' . $s); }
+            }
+        }
+    }
     function lt_trucks_load(): array {
         $out=[]; $rows=pafuel_db()->query("SELECT * FROM trucks ORDER BY plate,driver");
-        foreach($rows as $r){$caps=[];for($i=1;$i<=12;$i++)$caps[$i]=max(0,(int)$r['cap'.$i]);$plate=lt_plate($r['plate']);$driver=lt_text($r['driver']??'',80);$key=$plate.'|'.strtoupper($driver);$out[$key]=['key'=>$key,'plate'=>$plate,'account'=>$r['account'],'hauler'=>$r['hauler'],'driver'=>$driver,'n'=>max(0,min(12,(int)$r['compartments'])),'caps'=>$caps,'status'=>trim($r['status'])==='INACTIVE'?'INACTIVE':'ACTIVE','seals'=>trim((string)($r['seals']??'')),'expiry'=>lt_expiry_norm($r['expiry_date']??'')];} return $out;
+        foreach($rows as $r){$caps=[];for($i=1;$i<=12;$i++)$caps[$i]=max(0,(int)$r['cap'.$i]);$plate=lt_plate($r['plate']);$driver=lt_text($r['driver']??'',80);$key=$plate.'|'.strtoupper($driver);$out[$key]=['key'=>$key,'plate'=>$plate,'account'=>$r['account'],'hauler'=>$r['hauler'],'hauler_address'=>lt_text($r['hauler_address']??'',150),'driver'=>$driver,'n'=>max(0,min(12,(int)$r['compartments'])),'caps'=>$caps,'status'=>trim($r['status'])==='INACTIVE'?'INACTIVE':'ACTIVE','seals'=>trim((string)($r['seals']??'')),'expiry'=>lt_expiry_norm($r['expiry_date']??'')]+lt_truck_doc_cols($r);} return $out;
     }
     function lt_trucks_by_plate(array $trucks, string $plate): array { $plate=lt_plate($plate);$out=[];foreach($trucks as $t)if(lt_plate($t['plate'])===$plate)$out[]=$t;usort($out,fn($a,$b)=>strcasecmp($a['driver'],$b['driver']));return $out; }
     function lt_truck_find(array $trucks,string $plate,string $driver): ?array { $plate=lt_plate($plate);$driver=lt_text($driver,80);foreach($trucks as $t)if(lt_plate($t['plate'])===$plate&&strcasecmp(lt_text($t['driver'],80),$driver)===0)return $t;return null; }
     function lt_trucks_save(array $trucks): void {
-        $db=pafuel_db();$db->beginTransaction();try{$db->exec('DELETE FROM trucks');$st=$db->prepare("INSERT INTO trucks(plate,account,hauler,driver,compartments,cap1,cap2,cap3,cap4,cap5,cap6,cap7,cap8,cap9,cap10,cap11,cap12,status,seals,raw_line) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");foreach($trucks as $t){$caps=[];for($i=1;$i<=12;$i++)$caps[]=$t['caps'][$i]??0;$raw=implode('|',array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'']));$st->execute(array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'',$raw]));}if(lt_trucks_has_expiry($db)){$ux=$db->prepare('UPDATE trucks SET expiry_date=? WHERE plate=? AND driver=?');foreach($trucks as $t){$ex=lt_expiry_norm($t['expiry']??'');$ux->execute([$ex!==''?$ex:null,$t['plate'],$t['driver']]);}}$db->commit();}catch(Throwable $e){ if ($e instanceof \PfExit) { throw $e; }$db->rollBack();throw $e;}}
+        $db=pafuel_db();$db->beginTransaction();try{$db->exec('DELETE FROM trucks');$st=$db->prepare("INSERT INTO trucks(plate,account,hauler,driver,compartments,cap1,cap2,cap3,cap4,cap5,cap6,cap7,cap8,cap9,cap10,cap11,cap12,status,seals,raw_line) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");foreach($trucks as $t){$caps=[];for($i=1;$i<=12;$i++)$caps[]=$t['caps'][$i]??0;$raw=implode('|',array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'']));$st->execute(array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'',$raw]));}if(lt_trucks_has_expiry($db)){$ux=$db->prepare('UPDATE trucks SET expiry_date=? WHERE plate=? AND driver=?');foreach($trucks as $t){$ex=lt_expiry_norm($t['expiry']??'');$ux->execute([$ex!==''?$ex:null,$t['plate'],$t['driver']]);}}if(lt_trucks_has_column($db,'hauler_address')){$uh=$db->prepare('UPDATE trucks SET hauler_address=? WHERE plate=? AND driver=?');foreach($trucks as $t){$ha=lt_text($t['hauler_address']??'',150);$uh->execute([$ha!==''?$ha:null,$t['plate'],$t['driver']]);}}if(lt_trucks_has_column($db,'or_expiry')){$ud=$db->prepare('UPDATE trucks SET or_expiry=?,or_file=?,cr_expiry=?,cr_file=?,cal_expiry=?,cal_file=? WHERE plate=? AND driver=?');foreach($trucks as $t){$a=[];foreach(array_keys(LT_TRUCK_DOCS) as $p){$e=lt_expiry_norm($t[$p.'_expiry']??'');$f=$t[$p.'_file']??null;$a[]=$e!==''?$e:null;$a[]=is_array($f)?json_encode($f,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES):null;}$a[]=$t['plate'];$a[]=$t['driver'];$ud->execute($a);}}$db->commit();}catch(Throwable $e){ if ($e instanceof \PfExit) { throw $e; }$db->rollBack();throw $e;}}
+    function lt_trucks_has_column(PDO $db, string $col): bool {
+        static $cache = [];
+        if (isset($cache[$col])) { return $cache[$col]; }
+        try {
+            foreach ($db->query('SHOW COLUMNS FROM trucks')->fetchAll(PDO::FETCH_ASSOC) as $c) { if ((string)($c['Field'] ?? $c['field'] ?? '') === $col) { return $cache[$col] = true; } }
+        } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } }
+        return $cache[$col] = false;
+    }
     /* ===== Truck expiry flag: a truck that is expired or about to expire is FLAGGED but can still be used ===== */
     function lt_expiry_norm($v): string {
         $v = substr(trim((string)$v), 0, 10); if ($v === '' || strpos($v, '0000') === 0) { return ''; }
@@ -142,13 +215,15 @@
         } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } }
         return $has = false;
     }
-    /* state: none (no date) | ok | soon (expires within $warn days, default 30) | expired */
+    /* state: none (no date) | ok | soon (expires within $warn days, default 30) | expired (today or earlier) */
     function lt_truck_expiry(array $t, int $warn = 30): array {
         $e = lt_expiry_norm($t['expiry'] ?? '');
         if ($e === '') { return ['state' => 'none', 'days' => 0, 'date' => '', 'label' => '']; }
         $tz = new DateTimeZone(LT_TZ);
         $today = new DateTime('today', $tz); $d = DateTime::createFromFormat('!Y-m-d', $e, $tz);
         $days = (int)$today->diff($d)->format('%r%a'); $pretty = $d->format('M j, Y');
+        /* expires TODAY or already past = RED flag */
+        if ($days === 0) { return ['state' => 'expired', 'days' => 0, 'date' => $e, 'label' => 'EXPIRES TODAY (' . $pretty . ')']; }
         if ($days < 0) { return ['state' => 'expired', 'days' => $days, 'date' => $e, 'label' => 'EXPIRED ' . abs($days) . ' day' . (abs($days) === 1 ? '' : 's') . ' ago (' . $pretty . ')']; }
         if ($days <= $warn) { return ['state' => 'soon', 'days' => $days, 'date' => $e, 'label' => ($days === 0 ? 'EXPIRES TODAY' : 'EXPIRES IN ' . $days . ' day' . ($days === 1 ? '' : 's')) . ' (' . $pretty . ')']; }
         return ['state' => 'ok', 'days' => $days, 'date' => $e, 'label' => ''];
@@ -400,6 +475,7 @@
             'plate'   => $truck['plate'],
             'account' => $truck['account'],
             'hauler'  => $truck['hauler'],
+            'hauler_address' => (string)($truck['hauler_address'] ?? ''),
             'driver'  => $truck['driver'],
 
             'authority' => lt_text($post['authority'] ?? '', 60),

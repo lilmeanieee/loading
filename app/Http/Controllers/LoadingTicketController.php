@@ -8,7 +8,7 @@ use Throwable;
 
 class LoadingTicketController extends LegacyController
 {
-    protected array $libs = ['common_lib', 'authority_lib', 'loading_ticket_lib'];
+    protected array $libs = ['common_lib', 'authority_lib', 'loading_ticket_lib', 'loading_docs_lib'];
 
     public function index(Request $request)
     {
@@ -22,6 +22,19 @@ class LoadingTicketController extends LegacyController
                 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if (!lt_csrf_ok()) { http_response_code(400); pf_exit('Invalid request. Reload the page and try again.'); }
                     $a = (string)($_POST['action'] ?? '');
+
+                    /* DR / WC print pages: remember what the operator typed (WC#, names, addresses ...) so it is the default next time. */
+                    if ($a === 'doc_save') {
+                        header('Content-Type: application/json; charset=utf-8');
+                        if (!(lt_can_manage() || app_is_admin() || app_is_operator())) { http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Not allowed.']); pf_exit(); }
+                        $dsNo = (int)($_POST['no'] ?? 0);
+                        if (!lt_ticket_get($dsNo)) { http_response_code(404); echo json_encode(['ok' => false, 'error' => 'Ticket not found.']); pf_exit(); }
+                        $dsDocs = json_decode((string)($_POST['docs'] ?? '[]'), true);
+                        try { $dsErr = ld_save($dsNo, (string)($_POST['type'] ?? ''), is_array($dsDocs) ? $dsDocs : [], lt_user(), array_map('intval', (array)json_decode((string)($_POST['printed'] ?? '[]'), true))); }
+                        catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('PA FUEL doc_save: ' . $e->getMessage()); $dsErr = 'Could not save.'; }
+                        echo json_encode($dsErr === '' ? ['ok' => true] : ['ok' => false, 'error' => $dsErr]);
+                        pf_exit();
+                    }
 
                     /* PHASE SWITCH (Create Ticket page). Changes ONLY the active phase (tks_set_phase); tank volumes, Phase 1 / Phase 2 settings,
                        ledger and recent loads are not touched. Same function the Fuel Tank Loading Planner uses. */
@@ -81,7 +94,7 @@ class LoadingTicketController extends LegacyController
                                Reallocate on the server every time so a changed dropdown selection is saved, while
                                enforcing the Authority's approved product totals and the selected truck's capacities. */
                             $tCapsA = lt_active($selectedTruck);
-                            [$compsA, $errsA] = auth_allocate_by_product(auth_req_volumes($authReq), $tCapsA, (array)($_POST['product'] ?? []));
+                            [$compsA, $errsA] = auth_allocate_by_product(auth_req_volumes($authReq), $tCapsA, (array)($_POST['product'] ?? []), array_values((array)($authReq['companies'] ?? [])), !empty($authReq['full_load']));
                             if ($errsA) { lt_flash('Ticket NOT saved. ' . implode(' ', $errsA), 'err'); lt_redirect('tab=create&plate=' . urlencode($plate) . '&driver=' . urlencode($driver) . $authQ); }
                             /* Use the standard Authority allocation calculation. Product dropdown changes determine
                                each compartment's calculated volume; no separate Actual Authority Load override. */
@@ -285,6 +298,7 @@ class LoadingTicketController extends LegacyController
                         $plate   = lt_plate($_POST['plate'] ?? '');
                         $account = lt_text($_POST['account'] ?? '');
                         $hauler  = lt_text($_POST['hauler'] ?? '');
+                        $haulerAddress = lt_text($_POST['hauler_address'] ?? '', 150);
                         $driverInput = (isset($_POST['driver']) && is_array($_POST['driver'])) ? $_POST['driver'] : [($_POST['driver'] ?? '')];
                         $drivers = [];
                         foreach ($driverInput as $driverValue) { $cleanDriver = lt_text($driverValue, 80); if ($cleanDriver !== '' && !in_array(strtolower($cleanDriver), array_map('strtolower', $drivers), true)) { $drivers[] = $cleanDriver; } }
@@ -297,8 +311,17 @@ class LoadingTicketController extends LegacyController
                             0,
                             6
                         );
-                        $expiryIn = trim((string)($_POST['expiry_date'] ?? ''));
-                        $expiry   = lt_expiry_norm($expiryIn);
+                        /* Optional certificates: expiry date per document (OR / CR / Calibration). */
+                        $docExp = []; $docExpErr = '';
+                        /* The system does not accept an expiry date that is today or earlier (an unchanged date of an existing truck is kept as is). */
+                        $expToday = lt_now()->format('Y-m-d'); $expOld = [];
+                        try { if ($orig !== '') { $expAll = lt_trucks_load(); $expOld = $expAll[$orig] ?? []; } } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } }
+                        foreach (LT_TRUCK_DOCS as $p => $lbl) {
+                            $in = trim((string)($_POST[$p . '_expiry'] ?? ''));
+                            $docExp[$p] = lt_expiry_norm($in);
+                            if ($in !== '' && $docExp[$p] === '' && $docExpErr === '') { $docExpErr = $lbl . ' expiry date is not a valid date.'; }
+                            elseif ($docExp[$p] !== '' && $docExp[$p] <= $expToday && $docExp[$p] !== lt_expiry_norm($expOld[$p . '_expiry'] ?? '') && $docExpErr === '') { $docExpErr = $lbl . ' expiry date must be later than today.'; }
+                        }
 
                         $capIn = (
                             isset($_POST['cap']) && is_array($_POST['cap'])
@@ -312,21 +335,41 @@ class LoadingTicketController extends LegacyController
                         $err = null;
                         $caps = [];
 
-                        if (!preg_match('/^[A-Z0-9][A-Z0-9 \-]{1,14}$/', $plate)) {
+                        if ($plate === '') {
+
+                            $err = 'Plate Number is required.';
+
+                        } elseif (!preg_match('/^[A-Z0-9][A-Z0-9 \-]{1,14}$/', $plate)) {
 
                             $err = 'Invalid plate number.';
 
-                        } elseif ($account === '' || $hauler === '' || $driver === '') {
+                        } elseif ($account === '') {
 
-                            $err = 'Account, hauler and the primary driver are required. Additional drivers are optional.';
+                            $err = 'Account Name is required.';
 
-                        } elseif ($expiryIn !== '' && $expiry === '') {
+                        } elseif ($hauler === '') {
 
-                            $err = 'Expiry Date is not a valid date.';
+                            $err = 'Hauler Name is required.';
+
+                        } elseif ($haulerAddress === '') {
+
+                            $err = 'Hauler Address is required.';
+
+                        } elseif ($driver === '') {
+
+                            $err = 'Driver Name is required (at least one driver). Additional drivers are optional.';
+
+                        } elseif ($seals === '') {
+
+                            $err = 'Seals is required.';
 
                         } elseif ($n < 1 || $n > 12) {
 
-                            $err = 'Number of compartments must be 1 to 12.';
+                            $err = 'Number of Compartments must be 1 to 12.';
+
+                        } elseif ($docExpErr !== '') {
+
+                            $err = $docExpErr;
 
                         } else {
 
@@ -354,10 +397,23 @@ class LoadingTicketController extends LegacyController
                             lt_redirect($back);
                         }
 
+                        /* Optional certificate files: validated now, moved to private storage only when the truck is saved. */
+                        $docUp = [];
+                        foreach (LT_TRUCK_DOCS as $p => $lbl) {
+                            [$vf, $ve] = lt_truck_doc_store($p . '_file', $lbl);
+                            if ($ve) { $err = $ve; break; }
+                            $docUp[$p] = $vf;
+                        }
+                        if ($err) {
+                            lt_flash($err, 'err');
+                            lt_redirect($back);
+                        }
+
                         $row = [
                             'plate'   => $plate,
                             'account' => $account,
                             'hauler'  => $hauler,
+                            'hauler_address' => $haulerAddress,
                             'driver'  => $driver,
                             'n'       => $n,
                             'caps'    => $caps,
@@ -367,13 +423,14 @@ class LoadingTicketController extends LegacyController
                                     : 'ACTIVE'
                             ),
                             'seals'   => $seals,
-                            'expiry'  => $expiry
+                            'expiry'  => ''   /* derived below: earliest OR / CR / Calibration expiry (keeps the expiry flag working) */
                         ];
 
                         try {
-                            $err = lt_locked(function () use ($orig, $row, $drivers) {
+                            $err = lt_locked(function () use ($orig, $row, $drivers, $docExp, $docUp) {
 
                             $trucks = lt_trucks_load();
+                            $before = $trucks;
 
                             /*
                              * UNIQUE RECORD = PLATE + DRIVER
@@ -394,25 +451,53 @@ class LoadingTicketController extends LegacyController
                             if ($orig !== '' && $newKey !== $orig && isset($trucks[$newKey])) {
                                 return 'That plate number and driver combination already exists.';
                             }
+                            /* Certificates: new upload replaces; "Remove" clears; otherwise the current file is kept. */
+                            $oldRow = ($orig !== '' && isset($trucks[$orig])) ? $trucks[$orig] : [];
+                            $moved = [];
+                            $undo = function () use (&$moved) { foreach ($moved as $m) { @unlink(LT_TRUCKDOC_DIR . '/' . $m['stored']); } };
+                            foreach (LT_TRUCK_DOCS as $p => $lbl) {
+                                $row[$p . '_expiry'] = $docExp[$p];
+                                if (!empty($docUp[$p])) {
+                                    $ref = lt_truck_doc_move($docUp[$p]);
+                                    if (!$ref) { $undo(); return 'Could not save the ' . $lbl . ' file.'; }
+                                    $moved[] = $ref; $row[$p . '_file'] = $ref;
+                                } elseif (!empty($_POST['remove_' . $p . '_file'])) {
+                                    $row[$p . '_file'] = null;
+                                } else {
+                                    $row[$p . '_file'] = $oldRow[$p . '_file'] ?? null;
+                                }
+                            }
+                            $exps = []; foreach (array_keys(LT_TRUCK_DOCS) as $p) { if ($row[$p . '_expiry'] !== '') { $exps[] = $row[$p . '_expiry']; } }
+                            $row['expiry'] = $exps ? min($exps) : '';
+
                             if ($orig !== '') { unset($trucks[$orig]); }
                             $row['key'] = $newKey;
                             $trucks[$newKey] = $row;
                             foreach (array_slice($drivers, 1) as $extraDriver) {
                                 $extraKey = lt_plate($row['plate']) . '|' . strtoupper(lt_text($extraDriver, 80));
                                 if (isset($trucks[$extraKey])) {
+                                    $undo();
                                     if ($orig !== '') { /* do not silently overwrite a pre-existing driver record */ return 'Driver "' . $extraDriver . '" is already registered for this truck.'; }
                                     return 'Driver "' . $extraDriver . '" is already registered for this truck.';
                                 }
                                 $extraRow = $row; $extraRow['driver'] = $extraDriver; $extraRow['key'] = $extraKey;
                                 $trucks[$extraKey] = $extraRow;
                             }
+                            /* Certificates belong to the truck (plate): keep every driver record of this plate in sync. */
+                            foreach ($trucks as $k => $tr0) {
+                                if ($k !== $newKey && lt_plate($tr0['plate']) === lt_plate($row['plate'])) {
+                                    foreach (array_keys(LT_TRUCK_DOCS) as $p) { $trucks[$k][$p . '_expiry'] = $row[$p . '_expiry']; $trucks[$k][$p . '_file'] = $row[$p . '_file']; }
+                                    $trucks[$k]['expiry'] = $row['expiry'];
+                                }
+                            }
                             lt_trucks_save($trucks);
+                            lt_truck_docs_gc($before, $trucks);
 
                             return null;
                             });
                         } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; }
                             error_log('[PA FUEL 118 truck_save] ' . $e->getMessage());
-                            $err = 'Could not save this truck. The database reported an error; check the PHP error log. Existing truck and ticket records were not intentionally deleted.';
+                           $err = 'Could not save this truck. [' . $e->getMessage() . '] Existing truck and ticket records were not intentionally deleted.';
                         }
 
                         if ($err) {
@@ -459,9 +544,11 @@ class LoadingTicketController extends LegacyController
                                 }
                             }
 
+                            $beforeDel = $trucks;
                             unset($trucks[$truckKey]);
 
                             lt_trucks_save($trucks);
+                            lt_truck_docs_gc($beforeDel, $trucks);
 
                             return 'Truck ' . $plate . ' / ' . $driver . ' was deleted.';
                         });
@@ -471,6 +558,41 @@ class LoadingTicketController extends LegacyController
                     }
 
                 /* CLOSE MAIN POST ACTION BLOCK */
+                }
+
+                /* ===== Truck certificate file (OR / CR / Calibration) ================= */
+                if (($_GET['view'] ?? '') === 'truckdoc') {
+                    if (!(lt_can_manage() || app_is_admin() || app_is_operator())) { http_response_code(403); pf_exit('Not allowed.'); }
+                    $tdTrucks = lt_trucks_load();
+                    $tdTruck  = $tdTrucks[(string)($_GET['key'] ?? '')] ?? null;
+                    $tdKind   = (string)($_GET['doc'] ?? '');
+                    $tdRef    = ($tdTruck && isset(LT_TRUCK_DOCS[$tdKind])) ? ($tdTruck[$tdKind . '_file'] ?? null) : null;
+                    $tdPath   = $tdRef ? LT_TRUCKDOC_DIR . '/' . $tdRef['stored'] : '';
+                    if (!$tdRef || !is_file($tdPath)) { http_response_code(404); pf_exit('File not found.'); }
+                    $tdTypes = ['pdf' => 'application/pdf', 'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
+                                'doc' => 'application/msword', 'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
+                    $tdExt    = strtolower((string)$tdRef['ext']);
+                    $tdInline = in_array($tdExt, ['pdf', 'png', 'jpg', 'jpeg'], true) && !empty($_GET['inline']);
+                    header('Content-Type: ' . ($tdTypes[$tdExt] ?? 'application/octet-stream'));
+                    header('Content-Length: ' . filesize($tdPath));
+                    header('Content-Disposition: ' . ($tdInline ? 'inline' : 'attachment') . '; filename="' . str_replace('"', '', auth_safe_name((string)$tdRef['name'])) . '"');
+                    header('X-Content-Type-Options: nosniff');
+                    header("Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+                    header('Cache-Control: private, no-store');
+                    readfile($tdPath);
+                    pf_exit();
+                }
+
+                /* ===== DR / WC built-in print pages (same layout as the Word templates) =
+                   The old Word download is still available with &fmt=docx. */
+                if (in_array(($_GET['view'] ?? ''), ['dr', 'wc'], true) && (($_GET['fmt'] ?? '') !== 'docx')) {
+                    $t = lt_ticket_get((int)($_GET['no'] ?? 0));
+                    if (!$t) { http_response_code(404); pf_exit('Ticket not found.'); }
+                    $docType = ($_GET['view'] === 'dr') ? 'DR' : 'WC';
+                    $docState = ld_state($t);
+                    $self = basename(pf_self());
+                    $csrf = lt_csrf();
+                    return $this->page('loading_doc_print', get_defined_vars());
                 }
 
                 /* ===== DR (Delivery Receipt) Word document ============================ */

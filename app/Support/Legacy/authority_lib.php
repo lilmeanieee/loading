@@ -167,7 +167,7 @@ function auth_allocate(array $reqVol, array $caps, array $prod): array {
    Each compartment loads the product the Operator selected, taking min(capacity, litres of THAT product still to allocate), in compartment order.
    The ticket therefore loads exactly the requested litres of every product. A compartment set to a product that is not (or no longer) needed,
    or a product that is short of compartment capacity, is reported. Same shape as auth_allocate(): [compartments list, errors list]. */
-function auth_allocate_by_product(array $reqVol, array $caps, array $prod): array {
+function auth_allocate_by_product_partial(array $reqVol, array $caps, array $prod): array {
     $err = []; $comps = []; $remain = [];
     foreach (AUTH_PRODUCTS as $code => $_i) { $remain[$code] = max(0, (int)($reqVol[$code] ?? 0)); }
     ksort($caps);
@@ -187,6 +187,141 @@ function auth_allocate_by_product(array $reqVol, array $caps, array $prod): arra
     }
     foreach (AUTH_PRODUCTS as $code => $info) {
         if ($remain[$code] > 0) { $err[] = $info['name'] . ' is short by ' . auth_fmt_liters($remain[$code]) . ' L: assign more compartments to it.'; }
+    }
+    ksort($comps);
+    return [array_values($comps), $err];
+}
+
+/* =========================================================================
+   WHOLE-COMPARTMENT FIT
+   A truck is loaded in whole compartments: every compartment is completely full with ONE product for ONE company.
+   So (1) the total requested must equal the truck capacity, and (2) every product volume of every company must be the sum of whole
+   compartments, with every compartment used exactly once. The same rule is checked in the Authority form (browser + server) and by the
+   AUTO-ALLOCATE button / ticket check on the Loading Ticket.
+   ========================================================================= */
+
+/* Ordered volume groups of a stored request: one entry per product per company (product order first, then company order).
+   Older requests without a companies list are treated as one company. [['p'=>code,'c'=>companyIndex,'v'=>litres], ...] */
+function auth_req_groups(array $req): array {
+    $cos = !empty($req['companies']) ? array_values((array)$req['companies']) : [$req];
+    $out = [];
+    foreach (AUTH_PRODUCTS as $code => $_i) {
+        foreach ($cos as $ci => $co) {
+            foreach ((array)($co['products'] ?? []) as $p) {
+                $c = $p['code'] ?? auth_code_from_name((string)($p['product'] ?? ''));
+                if ($c === $code && (int)($p['volume'] ?? 0) > 0) { $out[] = ['p' => $code, 'c' => (int)$ci, 'v' => (int)$p['volume']]; }
+            }
+        }
+    }
+    return $out;
+}
+/* Assign EVERY compartment to exactly one group so that each group's litres equal the sum of the capacities of its compartments.
+   $caps = [compartmentNo => capacity]; $groups = [groupKey => litres] in preference order (earlier groups get the earliest compartments possible).
+   Returns [compartmentNo => groupKey], or null when no exact fit exists. Deterministic; failed states are remembered so it stays fast. */
+function auth_fit_compartments(array $caps, array $groups): ?array {
+    ksort($caps);
+    $nums = array_keys($caps); $cv = array_values(array_map('intval', $caps)); $n = count($nums);
+    $keys = array_keys($groups); $rem = array_values(array_map('intval', $groups)); $g = count($keys);
+    if ($n === 0 || $g === 0 || array_sum($cv) !== array_sum($rem)) { return null; }
+    $assign = array_fill(0, $n, -1); $failed = []; $nodes = 0;
+    $solve = function (int $i) use (&$solve, &$rem, &$assign, &$failed, &$nodes, $cv, $n, $g): bool {
+        if ($i === $n) { return true; }
+        if (++$nodes > 400000) { return false; }
+        $sig = $i . ':' . implode(',', $rem);
+        if (isset($failed[$sig])) { return false; }
+        for ($k = 0; $k < $g; $k++) {
+            if ($rem[$k] < $cv[$i]) { continue; }
+            $rem[$k] -= $cv[$i]; $assign[$i] = $k;
+            if ($solve($i + 1)) { return true; }
+            $rem[$k] += $cv[$i];
+        }
+        $failed[$sig] = true; return false;
+    };
+    if (!$solve(0)) { return null; }
+    $out = []; foreach ($nums as $i => $num) { $out[$num] = $keys[$assign[$i]]; }
+    return $out;
+}
+/* Can $v litres be made from some whole compartments of $caps? */
+function auth_subset_ok(array $caps, int $v): bool {
+    $reach = [0 => true];
+    foreach ($caps as $c) {
+        $c = (int)$c; $add = [];
+        foreach ($reach as $x => $_) { if ($x + $c <= $v) { $add[$x + $c] = true; } }
+        foreach ($add as $x => $_) { $reach[$x] = true; }
+    }
+    return isset($reach[$v]);
+}
+function auth_fmt_caps(array $caps): string {
+    ksort($caps); $o = [];
+    foreach ($caps as $n => $c) { $o[] = '#' . $n . ' ' . auth_fmt_liters($c) . ' L'; }
+    return implode(', ', $o);
+}
+/* Whole-compartment check of the Authority volumes against a truck. $companies = validated companies (products with code + volume).
+   Returns [plan|null, error|null]; plan = [compartmentNo => ['c'=>companyIndex,'p'=>productCode]]. */
+function auth_fit_check(array $companies, array $caps): array {
+    ksort($caps); $caps = array_map('intval', $caps);
+    $companies = array_values($companies); $multi = count($companies) > 1;
+    $groups = []; $meta = []; $total = 0;
+    foreach (AUTH_PRODUCTS as $code => $info) {
+        foreach ($companies as $ci => $co) {
+            foreach ((array)($co['products'] ?? []) as $p) {
+                if (($p['code'] ?? '') !== $code || (int)($p['volume'] ?? 0) < 1) { continue; }
+                $key = $code . '|' . $ci; $groups[$key] = (int)$p['volume']; $total += (int)$p['volume'];
+                $meta[$key] = ['p' => $code, 'c' => $ci, 'name' => $info['name'] . ($multi ? ' (Company ' . ($ci + 1) . ')' : '')];
+            }
+        }
+    }
+    $sum = (int)array_sum($caps);
+    $tail = ' Every compartment must be completely full with one product' . ($multi ? ' for one company' : '')
+          . ' (it cannot be left empty, partly filled' . ($multi ? ' or shared between companies' : '') . '), so each volume must be a sum of whole compartments.'
+          . ' Truck compartments: ' . auth_fmt_caps($caps) . '.';
+    if ($total !== $sum) { return [null, 'The total requested (' . auth_fmt_liters($total) . ' L) must equal the truck capacity (' . auth_fmt_liters($sum) . ' L).']; }
+    $bad = [];
+    foreach ($groups as $key => $v) { if (!auth_subset_ok($caps, $v)) { $bad[] = $meta[$key]['name'] . ' ' . auth_fmt_liters($v) . ' L'; } }
+    if ($bad) { return [null, 'These volumes cannot be loaded into the truck compartments: ' . implode('; ', $bad) . '.' . $tail]; }
+    $fit = auth_fit_compartments($caps, $groups);
+    if ($fit === null) { return [null, 'These volumes cannot all be loaded together in this truck.' . $tail]; }
+    $plan = []; foreach ($fit as $n => $key) { $plan[$n] = ['c' => $meta[$key]['c'], 'p' => $meta[$key]['p']]; }
+    return [$plan, null];
+}
+/* Operator allocation on the Loading Ticket for an Authority that follows the whole-compartment rule (full_load):
+   every compartment loads its chosen product COMPLETELY; the compartments chosen for a product must add up to exactly the litres requested
+   (no partial fill, no No Load) and, with several companies, they must be divisible between the companies without sharing a compartment.
+   Same shape as the older allocators: [compartments list, errors list]. Requests created before this rule keep the older partial allocator. */
+function auth_allocate_by_product(array $reqVol, array $caps, array $prod, array $companies = [], bool $requireFull = false): array {
+    if (!$requireFull) { return auth_allocate_by_product_partial($reqVol, $caps, $prod); }
+    $err = []; $comps = []; $load = []; $byProd = [];
+    foreach (AUTH_PRODUCTS as $code => $_i) { $load[$code] = 0; $byProd[$code] = []; }
+    ksort($caps);
+    foreach ($caps as $n => $cap) {
+        $n = (int)$n; $cap = (int)$cap; $p = strtoupper(trim((string)($prod[$n] ?? 'X')));
+        if ($cap < 1) { $err[] = 'Compartment ' . $n . ' must have a capacity greater than 0.'; continue; }
+        if ($p === '') { $p = 'X'; }
+        $alloc = 0;
+        if ($p === 'X') { $err[] = 'Compartment ' . $n . ' is set to No Load. Every compartment must be loaded.'; }
+        elseif (!isset(AUTH_PRODUCTS[$p])) { $err[] = 'Compartment ' . $n . ' has an invalid product.'; $p = 'X'; }
+        else { $alloc = $cap; $load[$p] += $cap; $byProd[$p][$n] = $cap; }
+        $comps[$n] = ['number' => $n, 'capacity' => $cap, 'product' => $p, 'product_label' => $p === 'X' ? 'NO LOAD' : AUTH_PRODUCTS[$p]['label'], 'allocated_volume' => $alloc];
+    }
+    foreach (AUTH_PRODUCTS as $code => $info) {
+        $want = max(0, (int)($reqVol[$code] ?? 0));
+        if ($load[$code] < $want) { $err[] = $info['name'] . ': the compartments selected hold ' . auth_fmt_liters($load[$code]) . ' L but ' . auth_fmt_liters($want) . ' L is requested (short by ' . auth_fmt_liters($want - $load[$code]) . ' L).'; }
+        elseif ($load[$code] > $want) { $err[] = $info['name'] . ': the compartments selected hold ' . auth_fmt_liters($load[$code]) . ' L but only ' . auth_fmt_liters($want) . ' L is requested (over by ' . auth_fmt_liters($load[$code] - $want) . ' L).'; }
+    }
+    if (!$err && count($companies) > 1) {      /* one compartment is never shared between two companies */
+        foreach (AUTH_PRODUCTS as $code => $info) {
+            if (!$byProd[$code]) { continue; }
+            $grp = [];
+            foreach (array_values($companies) as $ci => $co) {
+                foreach ((array)($co['products'] ?? []) as $pr) {
+                    $c = $pr['code'] ?? auth_code_from_name((string)($pr['product'] ?? ''));
+                    if ($c === $code && (int)$pr['volume'] > 0) { $grp[$ci] = (int)$pr['volume']; }
+                }
+            }
+            if ($grp && auth_fit_compartments($byProd[$code], $grp) === null) {
+                $err[] = $info['name'] . ': the compartments selected cannot be divided between the companies without sharing a compartment. Choose other compartments for this product.';
+            }
+        }
     }
     ksort($comps);
     return [array_values($comps), $err];
@@ -346,6 +481,16 @@ function auth_validate_form(array $post, array $items = []): array {
     $plate = lt_plate($truck['plate']);
     $caps = lt_active($truck);                    /* capacities come ONLY from Truck Management */
     if (!$caps) { return [null, 'This truck has no active compartments in Truck Management.']; }
+    /* The total requested by ALL companies must equal the truck's total capacity (applies to both create and edit). */
+    $capacityTotal = (int)array_sum(array_map('intval', $caps));
+    if ($total !== $capacityTotal) {
+        return [null, 'ALL COMPANIES TOTAL (' . auth_fmt_liters($total) . ' L) must equal the truck Capacity (' . auth_fmt_liters($capacityTotal) . ' L). '
+            . ($total < $capacityTotal ? 'Short by ' : 'Over by ') . auth_fmt_liters(abs($capacityTotal - $total)) . ' L.'];
+    }
+    /* Every compartment must be completely full: each product volume of each company must be made of whole compartments. */
+    [$fitPlan, $fitErr] = auth_fit_check($companies, $caps);
+    if ($fitErr !== null) { return [null, $fitErr]; }
+    $d['full_load'] = true;      /* marks requests that follow the whole-compartment rule (the Loading Ticket enforces it for these) */
     $d['hauling_company'] = $truck['hauler']; $d['driver'] = $truck['driver'];
     $typedSeals = preg_replace('/\D/', '', app_clean((string)($post['total_seals'] ?? ''), 20));
     $d['total_seals'] = ($typedSeals !== '') ? $typedSeals : (string)$truck['seals'];

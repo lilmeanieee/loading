@@ -9,7 +9,7 @@ use Throwable;
 
 class LiveStatusController extends LegacyController
 {
-    protected array $libs = ['common_lib'];
+    protected array $libs = ['common_lib', 'loading_docs_lib'];
 
     public function index(Request $request)
     {
@@ -67,6 +67,9 @@ class LiveStatusController extends LegacyController
                     ];
                     if (count($recent) >= 10) break;
                 }
+
+                $liveStatus = ld_status_map(array_column($recent, 'no'));
+                foreach ($recent as $k => $rr) { $recent[$k]['status'] = $liveStatus[$rr['no']] ?? 'LOADING TICKET CREATED'; }
 
                 $pending = 0;
                 if (app_is_admin()) {

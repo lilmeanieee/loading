@@ -195,7 +195,7 @@
           if ($time === '') { $time = (string)($r['date_label'] ?? ''); }
           $plate = (string)($r['plate'] ?? '');
           $prod  = pf_ticket_products($r);
-          $stat  = strtoupper((string)($r['status'] ?? 'COMPLETED')); ?>
+          $stat  = strtoupper((string)($r['status'] ?? 'LOADING TICKET CREATED')); ?>
       <li class="pf-ev pf-a" style="--d:{!! 560 + $i * 70 !!}">
         <div class="pf-card">
           <div class="pf-time pf-num">{{ $time }}</div>
@@ -217,7 +217,7 @@
 
 @if ($toast)
 <div class="pf-toast" id="pfToast" role="status" aria-live="polite">
-  <b>🟢 New Loading Completed</b>
+  <b>🟢 Loading Ticket Created</b>
   <span id="pfToastBody"></span>
 </div>
 @endif
@@ -315,7 +315,7 @@
               '<div class="pf-meta pf-num"><b>Ticket #' + esc(r.no) + '</b>' +
               (r.products ? ' · ' + esc(r.products) : '') +
               (r.driver ? ' · ' + esc(r.driver) : '') + '</div></div>' +
-              '<span class="pf-done">' + esc(r.status || 'COMPLETED') + '</span></div></li>';
+              '<span class="pf-done">' + esc(r.status || 'LOADING TICKET CREATED') + '</span></div></li>';
           });
           list.innerHTML = html;
           if (!oldList) recentSection.appendChild(list);

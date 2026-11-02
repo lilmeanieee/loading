@@ -350,15 +350,29 @@
     </div>
  <div class="lt-box">
 
+<script>
+/* Shared helpers for the Loading Ticket popups (styled modal from layouts/dialogs; falls back to the browser popup). */
+window.ltNotify = function (type, title, msg) { if (window.pfAlert) { pfAlert(msg, { type: type, title: title }); } else { alert(msg); } };
+window.ltIssues = function (head, lines) { return head + '\n\n' + lines.map(function (l) { return '\u2022 ' + l; }).join('\n'); };
+</script>
 <?php $createdTicket = (int)($_GET['created'] ?? 0); ?>@if ($createdTicket > 0)
 <script>
-window.addEventListener('load', function() {
-    alert('Loading Ticket #{!! (int)$createdTicket !!} created successfully!');
+window.addEventListener('load', function () {
+    ltNotify('ok', 'Ticket created', 'Loading Ticket #{!! (int)$createdTicket !!} created successfully!');
 });
 </script>
 @endif<?php if ($flash) {
-    echo '<div class="lt-msg ' . h($flash[0]) . '">' . h($flash[1]) . '</div>';
-} ?>
+    $ltFlashErr   = ($flash[0] === 'err');
+    $ltFlashText  = trim((string)preg_replace('/^Ticket (?:was )?NOT (?:saved|created|generated)\.\s*/i', '', (string)$flash[1]));
+    $ltFlashTitle = $ltFlashErr ? (preg_match('/^Ticket (?:was )?NOT /i', (string)$flash[1]) ? 'Ticket not saved' : 'Something went wrong') : null;
+    $ltJson = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT; ?>
+<noscript><div class="lt-msg {{ $flash[0] }}">{{ $flash[1] }}</div></noscript>
+<script>
+window.addEventListener('load', function () {
+    ltNotify({!! json_encode($ltFlashErr ? 'error' : 'ok', $ltJson) !!}, {!! json_encode($ltFlashTitle, $ltJson) !!}, {!! json_encode($ltFlashText !== '' ? $ltFlashText : (string)$flash[1], $ltJson) !!});
+});
+</script>
+<?php } ?>
 
     @if ($tab === 'pending')<?php $atwTrucks = lt_trucks_load(); $atwNeedReview = 0; foreach ($atwWait as $aw) { if (($aw['status'] ?? '') === 'Pending Review') { $atwNeedReview++; } } ?>
      <style>
@@ -378,7 +392,7 @@ window.addEventListener('load', function() {
      @else
      <div class="lt-pd-wrap"><table class="lt-t lt-pd-t" id="pdTable">
       <tr><th>Control No.</th><th>Company</th><th>Plate #</th><th>Driver</th><th>Requested Products</th><th>Total (L)</th><th>Pick-up</th><th>Status</th><th></th></tr>
-      @foreach ($atwWait as $r)<?php $st = (string)($r['status'] ?? ''); $pdCos = !empty($r['companies']) ? array_values((array)$r['companies']) : [$r];
+      @foreach ($atwWait as $r)<?php $st = (string)($r['status'] ?? ''); $pdLabel = $st === 'Approved' ? 'Approved - No Loading Ticket Yet' : $st; $pdCos = !empty($r['companies']) ? array_values((array)$r['companies']) : [$r];
             $pdVol = auth_req_volumes($r); $pdProds = [];
             foreach (AUTH_PRODUCTS as $pdCode => $pdInfo) { if (($pdVol[$pdCode] ?? 0) > 0) { $pdProds[] = $pdInfo['name'] . ': ' . auth_fmt_liters($pdVol[$pdCode]) . ' L'; } }
             $pdPlate = trim((string)($r['plate_no'] ?? '')); $pdTruck = null;
@@ -387,7 +401,7 @@ window.addEventListener('load', function() {
             $pdHay = strtolower(implode(' ', array_merge(
                 array_map(function ($c) { return (string)($c['control_no'] ?? ''); }, $pdCos),
                 array_map(function ($c) { return (string)($c['company_name'] ?? ''); }, $pdCos),
-                [$pdPlate, (string)($r['driver'] ?? ''), implode(' ', $pdProds), $st]))); ?>
+                [$pdPlate, (string)($r['driver'] ?? ''), implode(' ', $pdProds), $st, $pdLabel]))); ?>
        <tr class="{!! $pdUrl !== '' ? 'pd-go' : '' !!}" data-hay="{{ $pdHay }}"@if ($pdUrl !== '') data-href="{{ $pdUrl }}"@endif>
         <td>{!! implode('<br>', array_map(function ($c) { return h((string)($c['control_no'] ?? '')); }, $pdCos)) !!}</td>
         <td>{!! implode('<br>', array_map(function ($c) { return h((string)($c['company_name'] ?? '') !== '' ? (string)$c['company_name'] : '-'); }, $pdCos)) !!}</td>
@@ -396,7 +410,7 @@ window.addEventListener('load', function() {
         <td>{!! $pdProds ? implode('<br>', array_map('h', $pdProds)) : '-' !!}</td>
         <td class="lt-total-volume">{{ auth_fmt_liters($r['total_volume'] ?? 0) }}</td>
         <td>{{ !empty($r['pickup_date']) ? date('M d, Y', strtotime($r['pickup_date'])) : '-' }}</td>
-        <td><span class="lt-pd-pill {{ auth_status_class($st) }}">{{ $st }}</span></td>
+        <td><span class="lt-pd-pill {{ auth_status_class($st) }}" style="white-space:normal;max-width:150px;line-height:1.3">{{ $pdLabel }}</span></td>
         <td style="white-space:nowrap">
          @if ($st === 'Approved')<a class="lt-btn" href="{{ $pdUrl }}">OPEN</a>
          @else<a class="lt-btn g" href="authority_requests.php?id={{ urlencode($r['id']) }}">REVIEW</a>@endif
@@ -582,8 +596,8 @@ window.addEventListener('load', function() {
 @if ($truck)<?php $now = lt_now();
     $next = lt_next_number(lt_tickets_load());
     /* authority mode: how the Authority's compartments map onto THIS truck */
-    $aFits = false; $aAlloc = []; $aReq = [];
-    if ($authReq) { [$aFits, $aAlloc] = auth_alloc_for_truck($authReq, lt_active($truck)); $aReq = auth_req_volumes($authReq); } ?>
+    $aFits = false; $aAlloc = []; $aReq = []; $aGroups = []; $aFull = false;
+    if ($authReq) { [$aFits, $aAlloc] = auth_alloc_for_truck($authReq, lt_active($truck)); $aReq = auth_req_volumes($authReq); $aGroups = auth_req_groups($authReq); $aFull = !empty($authReq['full_load']); } ?>
      <hr><h3>CREATE LOADING TICKET</h3>
      <?php $tkExp = lt_truck_expiry($truck); ?>@if ($tkExp['state'] === 'expired' || $tkExp['state'] === 'soon')
      <div class="lt-msg {!! $tkExp['state'] === 'expired' ? 'err' : '' !!}" style="{!! $tkExp['state'] === 'soon' ? 'background:#fff3cd;border:1px solid #e0b84c;color:#6b5200' : '' !!}"><b>Truck {{ $truck['plate'] }} &mdash; {{ $tkExp['label'] }}.</b> The truck is flagged but can still be used for this ticket.</div>
@@ -761,43 +775,87 @@ window.addEventListener('load', function() {
       @if ($authReq)
       <script>
       (function(){
-        var REQ={!! json_encode($aReq) !!}, CODES=['R95','R91','ADO'], sels=[].slice.call(document.querySelectorAll('#lt-form select[data-capacity]')),
-            msg=document.getElementById('allocMsg'), btn=document.getElementById('autoAlloc'), form=document.getElementById('lt-form'), problem='';
+        var REQ={!! json_encode($aReq) !!}, GROUPS={!! json_encode($aGroups) !!}, FULL={!! $aFull ? 'true' : 'false' !!}, CODES=['R95','R91','ADO'],
+            NAMES={!! json_encode(array_map(function ($i) { return $i['name']; }, AUTH_PRODUCTS)) !!},
+            sels=[].slice.call(document.querySelectorAll('#lt-form select[data-capacity]')),
+            msg=document.getElementById('allocMsg'), btn=document.getElementById('autoAlloc'), form=document.getElementById('lt-form'), problem='', problemList=[];
         function fmt(n){return Number(n).toLocaleString('en-US');}
-        /* Same rule as the server: each compartment loads the product chosen for it, taking min(capacity, litres of THAT product still requested), in compartment order. */
+        function capOf(s){return parseInt(s.getAttribute('data-capacity'),10)||0;}
+        /* Same rule as the server. Authorities that follow the whole-compartment rule (FULL): every compartment loads its product COMPLETELY and the
+           compartments chosen for a product must add up to exactly the litres requested (no partial fill, no No Load).
+           Older requests keep the previous rule: each compartment takes min(capacity, litres of that product still requested). */
         function realloc(){
-          var rem={}, bad=[], used=0, issues=[];
-          CODES.forEach(function(c){rem[c]=REQ[c]||0;});
+          var rem={}, load={}, bad=[], used=0, issues=[];
+          CODES.forEach(function(c){rem[c]=REQ[c]||0; load[c]=0;});
           sels.forEach(function(s){
-            var cap=parseInt(s.getAttribute('data-capacity'),10)||0, p=s.value, a=0;
+            var cap=capOf(s), p=s.value, a=0;
             if(p && p!=='X'){ used++; }
-            if(rem.hasOwnProperty(p)){ a=Math.min(cap,rem[p]); rem[p]-=a; if(a<1){ bad.push(s.getAttribute('data-n')); } }
+            if(FULL){
+              if(load.hasOwnProperty(p)){ a=cap; load[p]+=cap; }
+              else if(p==='X'){ bad.push(s.getAttribute('data-n')); }
+            }
+            else if(rem.hasOwnProperty(p)){ a=Math.min(cap,rem[p]); rem[p]-=a; if(a<1){ bad.push(s.getAttribute('data-n')); } }
             else if(p && p!=='X'){ bad.push(s.getAttribute('data-n')); }
             s.setAttribute('data-cap',a);
           });
-          var tot=0,left=0; CODES.forEach(function(c){tot+=REQ[c]||0; left+=rem[c]; if(rem[c]>0){ issues.push(c+' is short by '+fmt(rem[c])+' L'); }});
-          if(bad.length){ issues.push('Compartment '+bad.join(', ')+' has no requested product left to load: set it to No Load'); }
-          problem = issues.join('. ');
+          var tot=0;
+          CODES.forEach(function(c){
+            var want=REQ[c]||0; tot+=want;
+            if(FULL){
+              if(load[c]<want){ issues.push(NAMES[c]+' is short by '+fmt(want-load[c])+' L'); }
+              else if(load[c]>want){ issues.push(NAMES[c]+' is over by '+fmt(load[c]-want)+' L'); }
+            }
+            else if(rem[c]>0){ issues.push(c+' is short by '+fmt(rem[c])+' L'); }
+          });
+          if(bad.length){ issues.push(FULL ? 'Compartment '+bad.join(', ')+' is set to No Load: every compartment must be loaded' : 'Compartment '+bad.join(', ')+' has no requested product left to load: set it to No Load'); }
+          problem = issues.join('. '); problemList = issues;
           if(msg){
-            if(!used && !issues.length){ msg.textContent=''; }
+            if(!used){ msg.textContent=''; }
             else if(!issues.length){ msg.style.color='#166534'; msg.textContent='\u2713 Allocation matches the requested products ('+fmt(tot)+' L).'; }
             else { msg.style.color='#b91c1c'; msg.textContent=issues.join('. ')+'.'; }
           }
         }
         sels.forEach(function(s){ s.addEventListener('change',realloc); });
         function fire(){ sels.forEach(function(s){ s.dispatchEvent(new Event('change',{bubbles:true})); }); }
-        /* AUTO-ALLOCATE: products in order R95, R91, ADO; each takes the next free compartments until its requested litres are covered. Everything stays editable. */
+        /* AUTO-ALLOCATE (exact fit): every compartment is given to exactly one product so that each product's compartments add up to the litres requested.
+           Products are tried in the order R95, R91, ADO and compartments in order, so the earliest compartments go to the first product that can use them.
+           With several companies the fit is done per company too, so a compartment is never shared between two companies. */
+        function fitAll(){
+          var caps=sels.map(capOf), sum=caps.reduce(function(a,b){return a+b;},0), list=sels.map(function(s){return '#'+s.getAttribute('data-n')+' '+fmt(capOf(s))+' L';}).join(', ');
+          var groups=GROUPS.map(function(g){return {p:g.p,v:g.v};});
+          if(!groups.length){ CODES.forEach(function(c){ if((REQ[c]||0)>0){ groups.push({p:c,v:REQ[c]}); } }); }
+          var need=groups.reduce(function(a,g){return a+g.v;},0);
+          if(sum<need){ return {err:'The truck capacity ('+fmt(sum)+' L) is less than the Authority total ('+fmt(need)+' L).'}; }
+          if(sum>need){
+            if(FULL){ return {err:'The truck capacity ('+fmt(sum)+' L) does not match the Authority total ('+fmt(need)+' L). Every compartment must be full, so this Authority needs a truck whose compartments add up to '+fmt(need)+' L.'}; }
+            groups.push({p:'X',v:sum-need});      /* older request on a bigger truck: the left-over compartments are No Load */
+          }
+          var rem=groups.map(function(g){return g.v;}), out=new Array(caps.length), failed={}, nodes=0;
+          function solve(i){
+            if(i===caps.length){ return true; }
+            if(++nodes>400000){ return false; }
+            var sig=i+':'+rem.join(',');
+            if(failed[sig]){ return false; }
+            for(var k=0;k<rem.length;k++){
+              if(rem[k]<caps[i]){ continue; }
+              rem[k]-=caps[i]; out[i]=groups[k].p;
+              if(solve(i+1)){ return true; }
+              rem[k]+=caps[i];
+            }
+            failed[sig]=true; return false;
+          }
+          if(!solve(0)){ return {err:'The requested volumes cannot be loaded into this truck. Every compartment must be completely full with one product'+(FULL?' for one company':'')+', so each product volume must be a sum of whole compartments. Truck compartments: '+list+'.'}; }
+          return {out:out};
+        }
         if(btn){ btn.addEventListener('click',function(){
+          var r=fitAll();
+          if(r.err){ ltNotify('error','Cannot auto-allocate',r.err); return; }
           var manual=sels.some(function(s){ return s.value!==''; });
           if(manual && !confirm('Replace the current compartment selections with the automatic allocation?')){ return; }
-          sels.forEach(function(s){ s.value='X'; });
-          CODES.forEach(function(c){
-            var left=REQ[c]||0;
-            sels.forEach(function(s){ if(left>0 && s.value==='X'){ s.value=c; left-=parseInt(s.getAttribute('data-capacity'),10)||0; } });
-          });
+          sels.forEach(function(s,i){ s.value=r.out[i]; });
           fire();
         }); }
-        if(form){ form.addEventListener('submit',function(e){ realloc(); if(problem){ e.preventDefault(); alert('Ticket NOT created.\n\n'+problem+'.'); } }); }
+        if(form){ form.addEventListener('submit',function(e){ realloc(); if(sels.some(function(s){ return s.value===''; })){ return; } if(problem){ e.preventDefault(); ltNotify('error','Ticket not created',ltIssues('Please fix the following, then try again:',problemList)); } }); }
         realloc();
       })();
       </script>
@@ -914,14 +972,13 @@ window.addEventListener('load', function() {
           var eth=document.getElementById('tk-eth-load'); if(eth) eth.textContent=fmt(0);
         }
         sel.forEach(function(s){ s.addEventListener('change',update); });
-        f.addEventListener('submit',function(e){ update(); if(blocked.length){ e.preventDefault(); alert('Ticket NOT generated.\n\n'+blocked.join('\n')); } });
+        f.addEventListener('submit',function(e){ if(e.defaultPrevented||[].some.call(sel,function(s){ return !s.value; })){ return; } update(); if(blocked.length){ e.preventDefault(); ltNotify('error','Ticket not generated',ltIssues('The tanks cannot supply this ticket:',blocked)); } });
         update();
       })();
       </script>
       <button class="lt-btn" type="submit">{!! $authReq ? 'CREATE LOADING TICKET' : 'GENERATE LOADING TICKET' !!}</button>
       <button class="lt-btn g" type="button" id="ltCancelDraftBtn" style="margin-left:8px">CANCEL / NEW TICKET</button>
      </form>
-    <script>
     <script>
     /* New tickets never restore unfinished form values. Clear any legacy saved draft for this truck. */
     (function () {
@@ -1084,6 +1141,7 @@ suggestCompartmentSealEnd(true);
       calc();
 
       f.addEventListener('submit',function(e){
+          if(e.defaultPrevented){ return; }
           for(var i=0;i<sel.length;i++){
               if(!sel[i].value){
                   alert(
@@ -1254,24 +1312,42 @@ suggestCompartmentSealEnd(true);
     @else<?php $trucks = lt_trucks_load(); $sq = lt_plate($_GET['q'] ?? '');
         $edit = (string)($_GET['edit'] ?? '');
         $show = (string)($_GET['show'] ?? ''); $isNew = !empty($_GET['new']); ?>@if (($edit !== '' || $isNew) && $canManage)<?php $tr = $edit !== '' ? ($trucks[$edit] ?? null) : null; ?><?php if ($edit !== '' && !$tr) { echo '<div class="lt-msg err">Truck not found.</div>'; }
-            else { $tr = $tr ?: ['plate' => '', 'account' => '', 'hauler' => '', 'driver' => '', 'n' => 7, 'caps' => array_fill(1, 12, 0), 'status' => 'ACTIVE', 'seals' => '', 'expiry' => '']; ?>
+            else { $tr = $tr ?: ['plate' => '', 'account' => '', 'hauler' => '', 'hauler_address' => '', 'driver' => '', 'n' => 7, 'caps' => array_fill(1, 12, 0), 'status' => 'ACTIVE', 'seals' => '', 'expiry' => '', 'or_expiry' => '', 'or_file' => null, 'cr_expiry' => '', 'cr_file' => null, 'cal_expiry' => '', 'cal_file' => null]; ?>
      <h3>{!! $edit !== '' ? 'EDIT TRUCK' : 'ADD TRUCK' !!}</h3>
-     <form method="post"><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_save"><input type="hidden" name="orig" value="{{ $edit }}">
+     <form method="post" enctype="multipart/form-data" id="ltTruckForm"><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_save"><input type="hidden" name="orig" value="{{ $edit }}">
       <div class="lt-grid">
-       <div><label>Plate Number</label><input name="plate" value="{{ $tr['plate'] }}" required maxlength="15"></div>
-       <div><label>Account Name</label><input name="account" value="{{ $tr['account'] }}" required></div>
-       <div><label>Hauler Name</label><input name="hauler" value="{{ $tr['hauler'] }}" required></div>
-       <div class="lt-driver-list" style="grid-column:1/-1"><label>Driver Name(s)</label><div id="ltDriverFields"><div class="lt-driver-row"><input name="driver[]" value="{{ $tr['driver'] }}" maxlength="80" placeholder="Driver name" required></div></div><button type="button" class="lt-btn g" id="ltAddDriver">+ ADD DRIVER</button><small style="display:block;color:#64748b;margin-top:5px">Add every driver who may use this plate number. Driver names can change while the truck plate stays the same. Select the actual driver when creating each loading ticket.</small></div>
-       <div><label>Seals</label><input name="seals" value="{{ $tr['seals'] }}" inputmode="numeric" maxlength="6"></div>
-       <div><label>Expiry Date <small>(optional)</small></label><input type="date" name="expiry_date" value="{{ $tr['expiry'] ?? '' }}"></div>
-       <div><label>Number of Compartments</label><select name="n" id="tn"><?php for ($i = 1; $i <= 12; $i++) { echo '<option' . ($i === (int)$tr['n'] ? ' selected' : '') . '>' . $i . '</option>'; } ?></select></div>
+       <div><label>Plate Number <span class="ltq" style="color:#b91c1c">*</span></label><input name="plate" value="{{ $tr['plate'] }}" required maxlength="15" placeholder="Plate number"></div>
+       <div><label>Account Name <span class="ltq" style="color:#b91c1c">*</span></label><input name="account" value="{{ $tr['account'] }}" required maxlength="80" placeholder="Account name"></div>
+       <div><label>Hauler Name <span class="ltq" style="color:#b91c1c">*</span></label><input name="hauler" value="{{ $tr['hauler'] }}" required maxlength="80" placeholder="Hauler name"></div>
+       <div><label>Hauler Address <span style="color:#b91c1c">*</span></label><input name="hauler_address" value="{{ $tr['hauler_address'] ?? '' }}" required maxlength="150" placeholder="Hauler address"></div>
+       <div class="lt-driver-list" style="grid-column:1/-1"><label>Driver Name(s) <span class="ltq" style="color:#b91c1c">*</span></label><div id="ltDriverFields"><div class="lt-driver-row"><input name="driver[]" value="{{ $tr['driver'] }}" maxlength="80" placeholder="Driver name" required></div></div><button type="button" class="lt-btn g" id="ltAddDriver">+ ADD DRIVER</button><small style="display:block;color:#64748b;margin-top:5px">Add every driver who may use this plate number. Driver names can change while the truck plate stays the same. Select the actual driver when creating each loading ticket.</small></div>
+       <div><label>Seals <span class="ltq" style="color:#b91c1c">*</span></label><input name="seals" value="{{ $tr['seals'] }}" inputmode="numeric" maxlength="6" required placeholder="Seals"></div>
+       <div><label>Number of Compartments <span class="ltq" style="color:#b91c1c">*</span></label><select name="n" id="tn"><?php for ($i = 1; $i <= 12; $i++) { echo '<option' . ($i === (int)$tr['n'] ? ' selected' : '') . '>' . $i . '</option>'; } ?></select></div>
        <div><label>Status</label><select name="status"><option{!! $tr['status'] === 'ACTIVE' ? ' selected' : '' !!}>ACTIVE</option><option{!! $tr['status'] === 'INACTIVE' ? ' selected' : '' !!}>INACTIVE</option></select></div>
-      </div><h4>Compartment capacities (liters)</h4><div class="lt-grid">
-      <?php for ($i = 1; $i <= 12; $i++) { echo '<div><label>Compartment ' . $i . '</label><input type="number" min="0" max="100000" step="1" class="tc" data-i="' . $i . '" name="cap[' . $i . ']" value="' . ($tr['caps'][$i] > 0 ? (int)$tr['caps'][$i] : '') . '"></div>'; } ?>
+      </div><h4>Compartment capacities (liters) <span class="ltq" style="color:#b91c1c">*</span></h4><div class="lt-grid">
+      <?php for ($i = 1; $i <= 12; $i++) { echo '<div><label>Compartment ' . $i . ' <span class="ltq" style="color:#b91c1c">*</span></label><input type="number" min="0" max="100000" step="1" class="tc" data-i="' . $i . '" name="cap[' . $i . ']" required placeholder="Liters" value="' . ($tr['caps'][$i] > 0 ? (int)$tr['caps'][$i] : '') . '"></div>'; } ?>
       </div><p>Total volume: <b id="tsum">0</b> L</p>
+      <style>.lt-docs{display:grid;gap:12px;margin:6px 0 16px}.lt-doc{border:1px solid #dbe3dd;border-radius:8px;padding:14px 16px;background:#fff}.lt-doc small{display:block;margin-top:6px;color:#64748b;font-size:12px;font-weight:normal}.lt-doc small label{display:inline;font-size:12px;font-weight:normal;margin-left:8px}.lt-doc small label input{display:inline-block;width:auto;padding:0;margin-right:3px}.lt-doc input[type=file]{padding:6px}</style>
+      <h4>Certificates and documents</h4>
+      <div class="lt-docs">
+      @foreach (LT_TRUCK_DOCS as $dk => $dl)
+       <?php $dRef = $tr[$dk . '_file'] ?? null; ?>
+       <div class="lt-doc lt-grid">
+        <div><label>{{ $dl }} expiry date</label><?php $dxVal = (string)($tr[$dk . '_expiry'] ?? ''); $dxToday = lt_now()->format('Y-m-d'); $dxMin = (new DateTime($dxToday))->modify('+1 day')->format('Y-m-d'); ?><input type="date" name="{{ $dk }}_expiry" value="{{ $dxVal }}" data-orig="{{ $dxVal }}"{!! ($dxVal === '' || $dxVal > $dxToday) ? ' min="' . $dxMin . '"' : '' !!} onchange="if(this.value&&this.value<='{{ $dxToday }}'&&this.value!==this.dataset.orig){alert('Expiry date must be later than today.');this.value=this.dataset.orig||'';}"></div>
+        <div><label>{{ $dk === 'cal' ? 'Calibration' : strtoupper($dk) }} file upload</label><input type="file" name="{{ $dk }}_file" class="lt-docfile" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png">
+         @if ($dRef)<small>Current file: <a target="_blank" href="{{ $self }}?view=truckdoc&key={{ urlencode($edit) }}&doc={{ $dk }}&inline=1">{{ $dRef['name'] }}</a><label><input type="checkbox" name="remove_{{ $dk }}_file" value="1"> Remove</label></small>@else<small>No file uploaded</small>@endif
+        </div>
+       </div>
+      @endforeach
+      </div>
       <button class="lt-btn" id="ltSaveBtn">SAVE</button> <a class="lt-btn g" href="{{ $self }}?tab=trucks">CANCEL</a></form>
      <script>(function(){var list=document.getElementById('ltDriverFields'),add=document.getElementById('ltAddDriver');if(list&&add){add.addEventListener('click',function(){var row=document.createElement('div');row.className='lt-driver-row';row.style.cssText='display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap';var input=document.createElement('input');input.name='driver[]';input.maxLength=80;input.placeholder='Additional driver name (optional)';input.style.cssText='width:280px;max-width:100%;min-width:0;flex:0 1 280px';var rm=document.createElement('button');rm.type='button';rm.className='lt-btn r';rm.textContent='REMOVE';rm.addEventListener('click',function(){row.remove()});row.appendChild(input);row.appendChild(rm);list.appendChild(row);input.focus()})}var b=document.getElementById('ltSaveBtn');if(!b||!b.form){return;}var t=0;function reset(){clearTimeout(t);b.classList.remove('is-loading');b.disabled=false;b.textContent='SAVE';}b.form.addEventListener('submit',function(){setTimeout(function(){b.classList.add('is-loading');b.textContent='SAVING...';b.disabled=true;},0);t=setTimeout(reset,15000);});window.addEventListener('pageshow',reset);})();</script>
-     <script>(function(){var n=document.getElementById('tn'),c=document.querySelectorAll('.tc');function u(){var s=0,k=parseInt(n.value,10);c.forEach(function(e){var on=parseInt(e.getAttribute('data-i'),10)<=k;e.disabled=!on;if(on){s+=parseInt(e.value,10)||0;}});document.getElementById('tsum').textContent=s.toLocaleString('en-US');}n.addEventListener('change',u);c.forEach(function(e){e.addEventListener('input',u);});u();})();</script>
+     <script>(function(){var n=document.getElementById('tn'),c=document.querySelectorAll('.tc');function u(){var s=0,k=parseInt(n.value,10);c.forEach(function(e){var on=parseInt(e.getAttribute('data-i'),10)<=k;e.disabled=!on;e.required=on;var q=e.parentNode.querySelector('.ltq');if(q){q.style.visibility=on?'visible':'hidden';}if(on){s+=parseInt(e.value,10)||0;}});document.getElementById('tsum').textContent=s.toLocaleString('en-US');}n.addEventListener('change',u);c.forEach(function(e){e.addEventListener('input',u);});u();})();</script>
+     <script>(function(){var f=document.getElementById('ltTruckForm');if(!f){return;}
+function lbl(e){var l=e.closest('div')&&e.closest('div').querySelector('label');var t=l?l.textContent.replace('*','').replace(/\s+/g,' ').trim():'This field';if(e.name.indexOf('driver')===0){t='Driver Name';}return t;}
+f.querySelectorAll('input[required]').forEach(function(e){e.addEventListener('invalid',function(){e.setCustomValidity(lbl(e)+' is required.');});e.addEventListener('input',function(){e.setCustomValidity('');});});
+f.addEventListener('input',function(e){if(e.target&&e.target.name&&e.target.name.indexOf('driver')===0){e.target.setCustomValidity('');}});
+f.querySelectorAll('.lt-docfile').forEach(function(e){e.addEventListener('change',function(){if(e.files[0]&&e.files[0].size>5242880){alert('The file must be 5 MB or smaller.');e.value='';}});});})();</script>
      <?php } ?>@elseif ($show !== '' && isset($trucks[$show]))<?php $tr = $trucks[$show]; ?>
      <div class="lt-truck-heading">
       <span class="lt-truck-avatar" aria-hidden="true"><svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h11v10H3z"/><path d="M14 10h4l3 3v4h-7z"/><circle cx="7.5" cy="18" r="1.8"/><circle cx="17.5" cy="18" r="1.8"/></svg></span>
@@ -1281,10 +1357,15 @@ suggestCompartmentSealEnd(true);
      <div class="lt-truck-facts">
       <div class="lt-truck-fact"><span>Account</span><b>{{ $tr['account'] }}</b></div>
       <div class="lt-truck-fact"><span>Hauler</span><b>{{ $tr['hauler'] }}</b></div>
+      <div class="lt-truck-fact"><span>Hauler Address</span><b>{{ ($tr['hauler_address'] ?? '') !== '' ? $tr['hauler_address'] : '-' }}</b></div>
       <div class="lt-truck-fact"><span>Driver</span><b>{{ $tr['driver'] }}</b></div>
       <div class="lt-truck-fact"><span>Seal Count</span><b>{{ $tr['seals'] !== '' ? $tr['seals'] : '-' }}</b></div>
       <div class="lt-truck-fact"><span>Truck Status</span><b><span class="lt-status-pill" style="{!! $tr['status'] === 'ACTIVE' ? 'background:#dcfce7;color:#166534' : 'background:#fee2e2;color:#991b1b' !!}">{{ $tr['status'] }}</span></b></div>
       <div class="lt-truck-fact"><span>Compartments</span><b>{!! (int)$tr['n'] !!}</b></div>
+      @foreach (LT_TRUCK_DOCS as $dk => $dl)
+       <?php $dRef = $tr[$dk . '_file'] ?? null; $dExp = $tr[$dk . '_expiry'] ?? ''; ?>
+       <div class="lt-truck-fact"><span>{{ $dl }}</span><b>{{ $dExp !== '' ? date('M d, Y', strtotime($dExp)) : 'No expiry date' }}@if ($dRef) &middot; <a target="_blank" href="{{ $self }}?view=truckdoc&key={{ urlencode($tr['key']) }}&doc={{ $dk }}&inline=1">View file</a>@endif</b></div>
+      @endforeach
      </div>
      <table class="lt-t"><tr><th>Compartment</th><?php foreach (lt_active($tr) as $i => $c) { echo '<td>' . $i . '</td>'; } ?></tr>
      <tr><th>Capacity (L)</th><?php foreach (lt_active($tr) as $c) { echo '<td>' . h(number_format($c)) . '</td>'; } ?></tr></table>
