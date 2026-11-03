@@ -122,7 +122,7 @@ function tmr_clean_event(array $e, array $tankNos): array {
     $out = ['id' => preg_replace('/[^A-Za-z0-9_-]/', '', (string)($e['id'] ?? '')), 'type' => $type, 'tank' => $tank, 'date' => $date];
     if ($out['id'] === '' || strlen($out['id']) > 40) { $out['id'] = 'e-' . bin2hex(random_bytes(6)); }
     $out['time'] = preg_match('/^\d{2}:\d{2}$/', (string)($e['time'] ?? '')) ? (string)$e['time'] : '';
-    foreach (['volume', 'mm', 'temp', 'density', 'vcf', 'water', 'pipeline', 'refMeasured'] as $k) {
+    foreach (['volume', 'mm', 'temp', 'density', 'vcf', 'water', 'pipeline', 'refMeasured', 'qtyBefore', 'qtyRemain', 'qtyDischarge', 'openVol', 'closeVol'] as $k) {
         if (isset($e[$k]) && $e[$k] !== '' && is_numeric($e[$k]) && is_finite((float)$e[$k])) { $out[$k] = 0 + $e[$k]; }
     }
     foreach (['onDuty', 'label', 'vessel', 'voyage', 'supplier', 'etrd', 'wcBir', 'drBir', 'rr', 'dir'] as $k) {

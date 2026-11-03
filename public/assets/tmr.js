@@ -240,9 +240,9 @@ function particulars(x) {
   const e = x.e, bits = [];
   if (x.kind === 'dispatch') { bits.push(e.ticket ? (e.role === 'blend' ? 'Blend component' : e.role === 'direct' ? 'Ethanol sale' : 'Product') + (e.products ? ' · ' + e.products.join('/') : '') : 'Sales (before connection)'); }
   else if (x.kind === 'sounding') bits.push(`${fmt0(e.mm)} mm · ${fmt1(e.temp)}°C` + (e.onDuty ? ' · ' + e.onDuty : '') + (e.water ? ` · water ${fmt0(e.water)} L` : ''));
-  else if (x.kind === 'receipt') bits.push([e.vessel, e.voyage, e.supplier].filter(Boolean).join(' · ') || 'Receipt', ...[['ETRD', e.etrd], ['WC', e.wcBir], ['DR', e.drBir], ['RR', e.rr]].filter((p) => p[1]).map((p) => p.join(' ')));
+  else if (x.kind === 'receipt') bits.push([e.vessel, e.voyage, e.supplier].filter(Boolean).join(' · ') || 'Receipt', ...(e.qtyBefore != null ? [`before ${fmt0(e.qtyBefore)} L`, `remaining ${fmt0(e.qtyRemain)} L`, `discharged ${fmt0(e.qtyDischarge)} L`] : []), ...[['ETRD', e.etrd], ['WC', e.wcBir], ['DR', e.drBir], ['RR', e.rr]].filter((p) => p[1]).map((p) => p.join(' ')));
   else if (x.kind === 'pigging' || x.kind === 'other') bits.push(e.label || 'CARGOLINE PIGGING');
-  else bits.push(e.label && !e.pair ? e.label : `Tank ${e.type === 'transfer_out' ? e.tank + ' → Tank ' + e.pair : e.pair + ' → Tank ' + e.tank}`);
+  else bits.push((e.label && !e.pair ? e.label : `Tank ${e.type === 'transfer_out' ? e.tank + ' → Tank ' + e.pair : e.pair + ' → Tank ' + e.tank}`) + (e.openVol != null ? ` · opening ${fmt0(e.openVol)} L · closing ${fmt0(e.closeVol)} L` : ''));
   return bits.map(esc).join(' · ');
 }
 function logTable(rows, compact) {
@@ -441,63 +441,89 @@ function sounding(preTank) {
 }
 
 function receipt(preTank) {
-  const form = formShell('Tank movement', 'Vessel receipt, tank to tank transfer or cargoline pigging. Dispatches (sales) are not typed here: loading tickets write them automatically.', `
-    <div class="tabs"><label><input type="radio" name="kind" value="receipt" checked> Vessel (ship)</label><label><input type="radio" name="kind" value="transfer"> Tank to tank</label><label><input type="radio" name="kind" value="pigging"> Cargoline pigging</label></div>
+  const form = formShell('Tank movement', 'Vessel receipt or tank to tank transfer. Dispatches (sales) are not typed here: loading tickets write them automatically.', `
+    <div class="tabs"><label><input type="radio" name="kind" value="receipt" checked> Vessel (ship)</label><label><input type="radio" name="kind" value="transfer"> Tank to tank</label></div>
     <div class="row">${field('<span id="l1">Tank</span>', `<select id="r-tank" name="tank">${tankOptions(preTank || DATA.tanks[0].no)}</select>`)}
       <span id="toWrap" hidden>${field('To tank', '<select id="r-to" name="to"></select>')}</span>
-      <span id="dirWrap" hidden>${field('Direction', '<select id="r-dir" name="dir"><option value="in">Line to tank (adds to the tank)</option><option value="out">Tank to line (takes from the tank)</option></select>')}</span>
       ${field('Date', `<input id="r-date" type="date" name="date" value="${meta.today}">`)}${field('Time', `<input id="r-time" type="time" name="time" value="${nowHM()}">`)}</div>
-    <div class="row" id="rcvFields">${field('Vessel', `<input id="r-vessel" name="vessel">`)}${field('Voyage no.', `<input id="r-voy" name="voyage">`)}${field('Supplier', `<input id="r-sup" name="supplier">`)}
-      ${field('ETRD (BIR)', `<input name="etrd">`)}${field('WC (BIR)', `<input name="wcBir">`)}${field('DR', `<input name="drBir">`)}${field('RR', `<input name="rr">`)}</div>
-    <div class="row">${field('Volume (AIR, L)', `<input id="r-vol" name="volume" type="number" step="1" min="1" required>`)}${field('Temperature (°C)', `<input id="r-temp" name="temp" type="number" step="0.1" required>`)}
-      ${field('Density @15°C', `<input id="r-dens" name="density" type="number" step="0.0001" required>`, '<span id="r-dhint"></span>')}${vcfBox()}
-      ${field('Inventory on duty', `<input id="r-duty" name="onDuty" maxlength="40" autocomplete="off" required>${DUTY}`, 'Who recorded this')}</div>
+    <div class="row" id="rcvFields">${field('Vessel', `<input id="r-vessel" name="vessel">`)}${field('Voyage no.', `<input id="r-voy" name="voyage">`)}</div>
+    <div class="row" id="qtyFields">${field('Qty before discharge (L)', `<input id="r-qb" name="qtyBefore" type="number" step="1" min="0">`)}${field('Qty remaining on board (L)', `<input id="r-qr" name="qtyRemain" type="number" step="1" min="0">`)}
+      ${field('Qty discharge (L)', `<input id="r-qd" name="qtyDischarge" type="number" readonly tabindex="-1">`, 'Qty before discharge − Qty remaining on board')}</div>
+    <div class="row" id="trFields" hidden>
+      ${field('<span id="l-o1">From tank: opening volume (L)</span>', `<input id="r-o1" name="open1" type="number" step="1" min="0">`, '<span id="h-o1"></span>')}${field('From tank: closing volume (L)', `<input id="r-c1" name="close1" type="number" readonly tabindex="-1">`, 'Opening − volume transferred')}
+      ${field('To tank: opening volume (L)', `<input id="r-o2" name="open2" type="number" step="1" min="0">`, '<span id="h-o2"></span>')}${field('To tank: closing volume (L)', `<input id="r-c2" name="close2" type="number" readonly tabindex="-1">`, 'Opening + volume transferred')}</div>
+    <div class="row">${field('Volume (L)', `<input id="r-vol" name="volume" type="number" step="1" min="1" required>`)}${field('Temperature (°C)', `<input id="r-temp" name="temp" type="number" step="0.1" required>`)}
+      ${field('Density @15°C', `<input id="r-dens" name="density" type="number" step="0.0001" required>`, '<span id="r-dhint"></span>')}${vcfBox()}</div>
     <div class="preview" id="pv"></div><div id="err" class="err" role="alert"></div>
     <div class="actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-close>Cancel</button></div>`);
   const kind = () => form.elements.kind.value, vf = vcfWire(form, () => update());
+  const manual = {};                                  /* fields the user typed in themselves (they are no longer filled in automatically) */
+  const setIf = (name, v) => { if (!manual[name] && document.activeElement !== form.elements[name]) form.elements[name].value = v === '' || v == null ? '' : Math.round(v); };
   const layout = () => {
     const k = kind(), from = store.tank(val(form, 'tank'));
-    $('#toWrap').hidden = k !== 'transfer'; $('#rcvFields').hidden = k !== 'receipt'; $('#dirWrap').hidden = k !== 'pigging'; $('#l1').textContent = k === 'transfer' ? 'From tank' : 'Tank';
+    $('#toWrap').hidden = k !== 'transfer'; $('#rcvFields').hidden = k !== 'receipt'; $('#qtyFields').hidden = k !== 'receipt'; $('#trFields').hidden = k !== 'transfer';
+    $('#l1').textContent = k === 'transfer' ? 'From tank' : 'Tank';
     if (k === 'transfer') form.elements.to.innerHTML = tankOptions(null, (t) => t.product === from.product && t.no !== from.no) || '<option value="">No other tank with this product</option>';
-    const ld = lastOf(from.no, 'density'), lt = lastOf(from.no, 'temp'), lb = lastOf(from.no, 'onDuty');
+    manual.open1 = manual.open2 = false;
+    const ld = lastOf(from.no, 'density'), lt = lastOf(from.no, 'temp');
     form.elements.density.value = ld ? ld.density : from.density; form.elements.temp.value = lt ? lt.temp : 30;
     $('#r-dhint').textContent = ld ? `From the ${ld.date} entry. You can change it.` : 'Usual value for this product.';
-   
     vf.reset();
   };
   const drafts = () => {
-    const base = { date: val(form, 'date'), time: val(form, 'time') || nowHM(), volume: num(val(form, 'volume')), temp: num(val(form, 'temp')), density: num(val(form, 'density')), vcf: num(val(form, 'vcf')), onDuty: val(form, 'onDuty').trim().toUpperCase() }, a = Number(val(form, 'tank'));
-    if (kind() === 'receipt') { const v = val(form, 'vessel').trim(); return [{ id: store.uid(), type: 'receipt', tank: a, ...base, label: 'VESSEL' + (v ? ' – ' + v.toUpperCase() : ''), vessel: v, voyage: val(form, 'voyage').trim(), supplier: val(form, 'supplier').trim(), etrd: val(form, 'etrd').trim(), wcBir: val(form, 'wcBir').trim(), drBir: val(form, 'drBir').trim(), rr: val(form, 'rr').trim() }]; }
-    if (kind() === 'pigging') return [{ id: store.uid(), type: val(form, 'dir') === 'out' ? 'pig_out' : 'pig_in', tank: a, ...base, label: 'CARGOLINE PIGGING' }];
+    const base = { date: val(form, 'date'), time: val(form, 'time') || nowHM(), volume: num(val(form, 'volume')), temp: num(val(form, 'temp')), density: num(val(form, 'density')), vcf: num(val(form, 'vcf')) }, a = Number(val(form, 'tank'));
+    if (kind() === 'receipt') {
+      const v = val(form, 'vessel').trim(), qb = num(val(form, 'qtyBefore')), qr = num(val(form, 'qtyRemain')), ev = { id: store.uid(), type: 'receipt', tank: a, ...base, label: 'VESSEL' + (v ? ' – ' + v.toUpperCase() : ''), vessel: v, voyage: val(form, 'voyage').trim() };
+      if (Number.isFinite(qb)) ev.qtyBefore = qb; if (Number.isFinite(qr)) ev.qtyRemain = qr; if (Number.isFinite(qb) && Number.isFinite(qr)) ev.qtyDischarge = qb - qr;
+      return [ev];
+    }
     const b = Number(val(form, 'to')), label = `TANK TRANSFER ${a} TO ${b}`;
     return [{ id: store.uid(), type: 'transfer_out', tank: a, pair: b, ...base, label }, { id: store.uid(), type: 'transfer_in', tank: b, pair: a, ...base, label }];
   };
   function update() {
     const ds = drafts(), d = ds[0], err = []; let pv = '';
+    if (kind() === 'receipt') {                       /* ship side: discharge = before − remaining, and it fills the volume until the user types a different one */
+      const qb = num(val(form, 'qtyBefore')), qr = num(val(form, 'qtyRemain')), ok = Number.isFinite(qb) && Number.isFinite(qr);
+      form.elements.qtyDischarge.value = ok ? qb - qr : '';
+      if (ok && !manual.volume && document.activeElement !== form.elements.volume) { form.elements.volume.value = qb - qr > 0 ? qb - qr : ''; d.volume = num(val(form, 'volume')); }
+      if (ok && qr > qb) err.push('Qty remaining on board cannot be more than Qty before discharge.');
+      if (!Number.isFinite(qb) || qb <= 0) err.push('Enter the Qty before discharge.');
+      if (!Number.isFinite(qr) || qr < 0) err.push('Enter the Qty remaining on board.');
+    }
     if (!d.date) err.push('Pick a date.');
     if (!Number.isFinite(d.volume) || d.volume <= 0) err.push('Enter the volume.');
     if (!Number.isFinite(d.temp)) err.push('Enter the temperature.');
     if (!Number.isFinite(d.density) || d.density < 0.5 || d.density > 1.1) err.push('Density should be between 0.500 and 1.100.');
     if (!Number.isFinite(d.vcf) || d.vcf < 0.9 || d.vcf > 1.1) err.push('VCF should be between 0.9000 and 1.1000.');
-    if (!d.onDuty) err.push('Enter who is on duty.');
     if (kind() === 'transfer' && !ds[1].tank) err.push('Pick a destination tank.');
-    if (!err.length) {
-      const evs = [...store.events(), ...ds];
+    if (!err.length || Number.isFinite(d.volume)) {
+      const evs = [...store.events(), ...ds], books = [];
       for (const x of ds) {
-        const t = store.tank(x.tank), L = buildLedger(t, evs);
+        const t = store.tank(x.tank); if (!t) continue;
+        const L = buildLedger(t, evs), row = L.rows.find((r) => r.ev === x); if (!row) continue;
+        books.push(x.type === 'transfer_out' ? row.adjusted.air + (x.volume || 0) : x.type === 'transfer_in' ? row.adjusted.air - (x.volume || 0) : null);
+        if (err.length) continue;
         if (L.rows.some((r) => r.adjusted.air < 0)) err.push(`Not enough fuel in Tank ${t.no}.`);
         if (L.rows.some((r) => r.adjusted.air > t.capacity)) err.push(`Tank ${t.no} cannot hold that much. It would reach ${fmt0(L.rows.reduce((m, r) => Math.max(m, r.adjusted.air), 0))} L and its capacity is ${fmt0(t.capacity)} L.`);
-        const row = L.rows.find((r) => r.ev === x);
         if (t.safeFill && row.adjusted.air > t.safeFill && row.adjusted.air <= t.capacity) pv += `<div style="grid-column:1/-1" class="err">Tank ${t.no} would go above its safe fill volume (${fmt0(t.safeFill)} L, 95%).</div>`;
         pv += `<div><span>Tank ${t.no} book after (AIR)</span><b>${fmt0(row.adjusted.air)} L</b></div><div><span>Tank ${t.no} volume at 15°C</span><b>${fmt0((row.rec || row.disp).c15)} L</b></div>`;
+      }
+      if (kind() === 'transfer' && ds.length === 2) {   /* opening / closing volume of both tanks (opening starts from the tank's book balance, closing follows from the volume) */
+        setIf('open1', books[0]); setIf('open2', books[1]);
+        $('#h-o1').textContent = books[0] != null ? `Book balance: ${fmt0(books[0])} L` : ''; $('#h-o2').textContent = books[1] != null ? `Book balance: ${fmt0(books[1])} L` : '';
+        const o1 = num(val(form, 'open1')), o2 = num(val(form, 'open2')), v = d.volume;
+        form.elements.close1.value = Number.isFinite(o1) && Number.isFinite(v) ? Math.round(o1 - v) : ''; form.elements.close2.value = Number.isFinite(o2) && Number.isFinite(v) ? Math.round(o2 + v) : '';
+        if (Number.isFinite(o1) && Number.isFinite(v) && o1 - v < 0) err.push('From tank opening volume is less than the volume transferred.');
+        ds[0].openVol = o1; ds[0].closeVol = o1 - v; ds[1].openVol = o2; ds[1].closeVol = o2 + v;
       }
     }
     $('#err').innerHTML = err.map(esc).join('<br>');
     $('#pv').innerHTML = pv || '<div><span>Preview</span><b class="muted">fill in the volume and temperature</b></div>';
     return err.length ? null : ds;
   }
-  form.oninput = (e) => { vf.input(e); update(); }; form.elements.tank.onchange = () => { layout(); update(); };
-  $$('input[name=kind]', form).forEach((r) => (r.onchange = () => { layout(); update(); }));
+  form.oninput = (e) => { const n = e.target && e.target.name; if (n === 'volume' || n === 'open1' || n === 'open2') manual[n] = e.target.value !== ''; vf.input(e); update(); };
+  form.elements.tank.onchange = () => { layout(); update(); };
+  $$('input[name=kind]', form).forEach((r) => (r.onchange = () => { manual.volume = false; layout(); update(); }));
   layout(); update();
   form.onsubmit = (e) => { e.preventDefault(); const ds = update(); if (!ds) return; store.addEntries(ds); saved(); };
 }
@@ -742,7 +768,7 @@ function ops(arg) {
     <div class="pagehead"><div><h1>Tanks</h1><span class="muted"> </span></div></div>
     <div class="bigbtns">
       <button class="bigbtn" type="button" data-open="sounding"><b>+ Daily sounding</b><span>Dipstick reading for one tank. Shows the gain / loss before you save.</span></button>
-      <button class="bigbtn" type="button" data-open="receipt"><b>+ Tank movement</b><span>Vessel receipt, tank to tank transfer or cargoline pigging.</span></button>
+      <button class="bigbtn" type="button" data-open="receipt"><b>+ Tank movement</b><span>Vessel receipt or tank to tank transfer.</span></button>
     </div>
     <section class="panel"><div class="toolbar" style="margin-bottom:6px"><h2 class="grow" style="margin:0">All tanks · ${esc(today)}</h2><span class="chip ${doneToday.size === L.length ? 'ok' : 'missing'}">${doneToday.size} of ${L.length} soundings done today</span></div>
       <div class="tablewrap"><table><thead><tr><th>Tank</th><th>Product</th><th class="num">Book now (AIR)</th><th class="num">Fill</th><th>Last sounding</th><th class="num">GL 15°C</th><th class="num">GL %</th><th>Status</th><th>Today</th><th></th></tr></thead><tbody>
