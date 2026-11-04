@@ -188,11 +188,12 @@
     }
     function lt_trucks_load(): array {
         $out=[]; $rows=pafuel_db()->query("SELECT * FROM trucks ORDER BY plate,driver");
-        foreach($rows as $r){$caps=[];for($i=1;$i<=12;$i++)$caps[$i]=max(0,(int)$r['cap'.$i]);$plate=lt_plate($r['plate']);$driver=lt_text($r['driver']??'',80);$key=$plate.'|'.strtoupper($driver);$out[$key]=['key'=>$key,'plate'=>$plate,'account'=>$r['account'],'hauler'=>$r['hauler'],'hauler_address'=>lt_text($r['hauler_address']??'',150),'driver'=>$driver,'n'=>max(0,min(12,(int)$r['compartments'])),'caps'=>$caps,'status'=>trim($r['status'])==='INACTIVE'?'INACTIVE':'ACTIVE','seals'=>trim((string)($r['seals']??'')),'expiry'=>lt_expiry_norm($r['expiry_date']??'')]+lt_truck_doc_cols($r);} return $out;
+        foreach($rows as $r){$caps=[];for($i=1;$i<=12;$i++)$caps[$i]=max(0,(int)$r['cap'.$i]);$plate=lt_plate($r['plate']);$driver=lt_text($r['driver']??'',80);$key=$plate.'|'.strtoupper($driver);$out[$key]=['key'=>$key,'plate'=>$plate,'account'=>$r['account'],'hauler'=>$r['hauler'],'hauler_address'=>lt_text($r['hauler_address']??'',150),'driver'=>$driver,'n'=>max(0,min(12,(int)$r['compartments'])),'caps'=>$caps,'status'=>trim($r['status'])==='INACTIVE'?'INACTIVE':'ACTIVE','seals'=>trim((string)($r['seals']??'')),'expiry'=>lt_expiry_norm($r['expiry_date']??'')]+lt_truck_doc_cols($r); } return lt_sanctions_overlay($out);
     }
     function lt_trucks_by_plate(array $trucks, string $plate): array { $plate=lt_plate($plate);$out=[];foreach($trucks as $t)if(lt_plate($t['plate'])===$plate)$out[]=$t;usort($out,fn($a,$b)=>strcasecmp($a['driver'],$b['driver']));return $out; }
     function lt_truck_find(array $trucks,string $plate,string $driver): ?array { $plate=lt_plate($plate);$driver=lt_text($driver,80);foreach($trucks as $t)if(lt_plate($t['plate'])===$plate&&strcasecmp(lt_text($t['driver'],80),$driver)===0)return $t;return null; }
     function lt_trucks_save(array $trucks): void {
+        foreach ($trucks as $k => $t) { if (!in_array((string)($t['status'] ?? 'ACTIVE'), ['ACTIVE', 'INACTIVE'], true)) { $trucks[$k]['status'] = 'ACTIVE'; unset($trucks[$k]['sanction']); } }  /* SUSPENDED / BANNED live in truck_sanctions only */
         $db=pafuel_db();$db->beginTransaction();try{$db->exec('DELETE FROM trucks');$st=$db->prepare("INSERT INTO trucks(plate,account,hauler,driver,compartments,cap1,cap2,cap3,cap4,cap5,cap6,cap7,cap8,cap9,cap10,cap11,cap12,status,seals,raw_line) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");foreach($trucks as $t){$caps=[];for($i=1;$i<=12;$i++)$caps[]=$t['caps'][$i]??0;$raw=implode('|',array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'']));$st->execute(array_merge([$t['plate'],$t['account'],$t['hauler'],$t['driver'],$t['n']],$caps,[$t['status'],$t['seals']??'',$raw]));}if(lt_trucks_has_expiry($db)){$ux=$db->prepare('UPDATE trucks SET expiry_date=? WHERE plate=? AND driver=?');foreach($trucks as $t){$ex=lt_expiry_norm($t['expiry']??'');$ux->execute([$ex!==''?$ex:null,$t['plate'],$t['driver']]);}}if(lt_trucks_has_column($db,'hauler_address')){$uh=$db->prepare('UPDATE trucks SET hauler_address=? WHERE plate=? AND driver=?');foreach($trucks as $t){$ha=lt_text($t['hauler_address']??'',150);$uh->execute([$ha!==''?$ha:null,$t['plate'],$t['driver']]);}}if(lt_trucks_has_column($db,'or_expiry')){$ud=$db->prepare('UPDATE trucks SET or_expiry=?,or_file=?,cr_expiry=?,cr_file=?,cal_expiry=?,cal_file=? WHERE plate=? AND driver=?');foreach($trucks as $t){$a=[];foreach(array_keys(LT_TRUCK_DOCS) as $p){$e=lt_expiry_norm($t[$p.'_expiry']??'');$f=$t[$p.'_file']??null;$a[]=$e!==''?$e:null;$a[]=is_array($f)?json_encode($f,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES):null;}$a[]=$t['plate'];$a[]=$t['driver'];$ud->execute($a);}}$db->commit();}catch(Throwable $e){ if ($e instanceof \PfExit) { throw $e; }$db->rollBack();throw $e;}}
     function lt_trucks_has_column(PDO $db, string $col): bool {
         static $cache = [];
@@ -1282,6 +1283,210 @@ if ($candidateSo !== '') {
         $zip->close();
 
         return $tmp;
+    }
+
+    /* =====================================================================
+       TOP UP + NOV (Notice of Violation)
+       truck_topups    : liters added to a compartment (kept per plate = per vehicle)
+       truck_sanctions : SUSPENDED (until a date) or BANNED (permanent, can be reactivated)
+       trucks.status is never touched: lt_trucks_load() overlays the sanction on ACTIVE trucks,
+       so any status other than ACTIVE already blocks loading everywhere.
+       ===================================================================== */
+    function lt_topup_init(): void {
+        static $done = false; if ($done) { return; } $done = true;
+        $db = pafuel_db();
+        $db->exec("CREATE TABLE IF NOT EXISTS truck_sanctions (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            plate VARCHAR(40) NOT NULL,
+            driver VARCHAR(80) NOT NULL DEFAULT '',
+            sanction VARCHAR(12) NOT NULL,
+            until_date DATE NULL,
+            reason VARCHAR(255) NULL,
+            created_by VARCHAR(60) NULL,
+            created_at DATETIME NOT NULL,
+            lifted_at DATETIME NULL,
+            lifted_by VARCHAR(60) NULL,
+            lift_note VARCHAR(120) NULL,
+            KEY idx_sanctions_plate (plate)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        /* One entry per "Record Top Up" click (who / when / which truck), and one item per compartment in that entry. */
+        $fresh = !$db->query("SHOW TABLES LIKE 'truck_topup_entries'")->fetch();
+        $db->exec("CREATE TABLE IF NOT EXISTS truck_topup_entries (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            plate VARCHAR(40) NOT NULL,
+            driver VARCHAR(80) NOT NULL DEFAULT '',
+            account VARCHAR(160) NOT NULL DEFAULT '',
+            hauler VARCHAR(160) NOT NULL DEFAULT '',
+            created_by VARCHAR(60) NULL,
+            created_at DATETIME NOT NULL,
+            KEY idx_tue_plate (plate),
+            KEY idx_tue_created (created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        $db->exec("CREATE TABLE IF NOT EXISTS truck_topup_items (
+            entry_id INT UNSIGNED NOT NULL,
+            comp_no TINYINT UNSIGNED NOT NULL,
+            volume INT UNSIGNED NOT NULL,
+            PRIMARY KEY (entry_id, comp_no)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        /* First run only: carry over top ups saved by earlier versions (table truck_topups, which is left untouched). */
+        if ($fresh) {
+            try {
+                if ($db->query("SHOW TABLES LIKE 'truck_topups'")->fetch()) {
+                    $who = []; foreach (lt_trucks_load() as $t) { $k = lt_plate($t['plate']); if (!isset($who[$k])) { $who[$k] = [(string)$t['account'], (string)$t['hauler']]; } }
+                    $groups = [];
+                    foreach ($db->query("SELECT plate, driver, created_by, created_at, comp_no, volume FROM truck_topups ORDER BY created_at, id") as $r) {
+                        $g = lt_plate($r['plate']) . '|' . $r['created_at'];
+                        if (!isset($groups[$g])) { $groups[$g] = ['plate' => lt_plate($r['plate']), 'driver' => (string)$r['driver'], 'by' => (string)$r['created_by'], 'at' => (string)$r['created_at'], 'items' => []]; }
+                        $groups[$g]['items'][(int)$r['comp_no']] = ($groups[$g]['items'][(int)$r['comp_no']] ?? 0) + (int)$r['volume'];
+                    }
+                    $db->beginTransaction();
+                    $ie = $db->prepare("INSERT INTO truck_topup_entries (plate, driver, account, hauler, created_by, created_at) VALUES (?,?,?,?,?,?)");
+                    $ii = $db->prepare("INSERT INTO truck_topup_items (entry_id, comp_no, volume) VALUES (?,?,?)");
+                    foreach ($groups as $g) {
+                        $ie->execute([$g['plate'], $g['driver'], $who[$g['plate']][0] ?? '', $who[$g['plate']][1] ?? '', $g['by'], $g['at']]);
+                        $id = (int)$db->lastInsertId();
+                        foreach ($g['items'] as $c => $v) { $ii->execute([$id, (int)$c, (int)$v]); }
+                    }
+                    $db->commit();
+                }
+            } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } if ($db->inTransaction()) { $db->rollBack(); } error_log('[PA FUEL top up migration] ' . $e->getMessage()); }
+        }
+    }
+    /* Save one "Record Top Up": $items = [compNo => liters > 0]. Returns the entry id. */
+    function lt_topup_record(array $truck, array $items, string $user): int {
+        lt_topup_init(); $db = pafuel_db(); $now = lt_now()->format('Y-m-d H:i:s');
+        $db->beginTransaction();
+        try {
+            $db->prepare("INSERT INTO truck_topup_entries (plate, driver, account, hauler, created_by, created_at) VALUES (?,?,?,?,?,?)")
+               ->execute([lt_plate($truck['plate']), lt_text((string)$truck['driver'], 80), lt_text((string)$truck['account'], 160), lt_text((string)$truck['hauler'], 160), lt_text($user, 60), $now]);
+            $id = (int)$db->lastInsertId(); $ii = $db->prepare("INSERT INTO truck_topup_items (entry_id, comp_no, volume) VALUES (?,?,?)");
+            foreach ($items as $c => $v) { $ii->execute([$id, (int)$c, (int)$v]); }
+            $db->commit();
+        } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $db->rollBack(); throw $e; }
+        return $id;
+    }
+    /* Today's top ups only (Manila time): [plate => ['total' => int, 'comps' => [compNo => liters]]]. Starts again every day. */
+    function lt_topup_today(): array {
+        lt_topup_init(); $o = [];
+        $st = pafuel_db()->prepare("SELECT e.plate, i.comp_no, SUM(i.volume) v FROM truck_topup_entries e JOIN truck_topup_items i ON i.entry_id = e.id WHERE e.created_at >= ? GROUP BY e.plate, i.comp_no");
+        $st->execute([lt_now()->format('Y-m-d') . ' 00:00:00']);
+        foreach ($st as $r) {
+            $p = lt_plate($r['plate']); if (!isset($o[$p])) { $o[$p] = ['total' => 0, 'comps' => []]; }
+            $o[$p]['comps'][(int)$r['comp_no']] = (int)$r['v']; $o[$p]['total'] += (int)$r['v'];
+        }
+        return $o;
+    }
+    /* Top Up History filters: q, account, from, to (Y-m-d), min (liters per entry). Returns [WHERE sql, args]. */
+    function lt_topup_hist_where(array $f): array {
+        $w = []; $a = [];
+        $q = trim((string)($f['q'] ?? ''));
+        if ($q !== '') {
+            $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q) . '%';
+            $w[] = "(plate LIKE ? OR REPLACE(plate, ' ', '') LIKE ? OR driver LIKE ? OR hauler LIKE ? OR account LIKE ?)";
+            array_push($a, $like, str_replace(' ', '', $like), $like, $like, $like);
+        }
+        if (trim((string)($f['account'] ?? '')) !== '') { $w[] = 'account = ?'; $a[] = (string)$f['account']; }
+        if (lt_expiry_norm($f['from'] ?? '') !== '') { $w[] = 'created_at >= ?'; $a[] = $f['from'] . ' 00:00:00'; }
+        if (lt_expiry_norm($f['to'] ?? '') !== '') { $w[] = 'created_at < ?'; $a[] = date('Y-m-d', strtotime($f['to'] . ' +1 day')) . ' 00:00:00'; }
+        if ((int)($f['min'] ?? 0) > 0) { $w[] = 'total >= ?'; $a[] = (int)$f['min']; }
+        return [$w ? ' WHERE ' . implode(' AND ', $w) : '', $a];
+    }
+    function lt_topup_hist_base(): string {
+        return "(SELECT e.id, e.plate, e.driver, e.account, e.hauler, e.created_by, e.created_at, COALESCE(t.total, 0) AS total
+                 FROM truck_topup_entries e LEFT JOIN (SELECT entry_id, SUM(volume) AS total FROM truck_topup_items GROUP BY entry_id) t ON t.entry_id = e.id) x";
+    }
+    /* mode 'entries': one row per Record Top Up (with its compartments), paged. mode 'trucks': one row per plate, ranked by total.
+       Returns ['rows' => [...], 'count' => entries matching, 'sum' => liters matching]. */
+    function lt_topup_hist_search(array $f, string $mode, int $limit, int $offset): array {
+        lt_topup_init(); $db = pafuel_db(); [$where, $args] = lt_topup_hist_where($f); $base = lt_topup_hist_base();
+        $c = $db->prepare("SELECT COUNT(*) c, COALESCE(SUM(total), 0) s FROM $base$where"); $c->execute($args); $cs = $c->fetch();
+        $out = ['rows' => [], 'count' => (int)$cs['c'], 'sum' => (int)$cs['s']];
+        if ($mode === 'trucks') {
+            $st = $db->prepare("SELECT plate, COUNT(*) n, SUM(total) tot, MAX(created_at) last_at,
+                SUBSTRING_INDEX(GROUP_CONCAT(account ORDER BY created_at DESC, id DESC SEPARATOR '||'), '||', 1) account,
+                SUBSTRING_INDEX(GROUP_CONCAT(driver ORDER BY created_at DESC, id DESC SEPARATOR '||'), '||', 1) driver
+                FROM $base$where GROUP BY plate ORDER BY tot DESC, n DESC, plate");
+            $st->execute($args); $out['rows'] = $st->fetchAll(); return $out;
+        }
+        $sort = (string)($f['sort'] ?? 'new');
+        $ord = $sort === 'old' ? 'created_at ASC, id ASC' : ($sort === 'high' ? 'total DESC, created_at DESC' : ($sort === 'low' ? 'total ASC, created_at DESC' : 'created_at DESC, id DESC'));
+        $st = $db->prepare("SELECT * FROM $base$where ORDER BY $ord LIMIT " . (int)$limit . " OFFSET " . (int)$offset);
+        $st->execute($args); $rows = $st->fetchAll();
+        if ($rows) {
+            $ids = array_map(function ($r) { return (int)$r['id']; }, $rows); $by = [];
+            foreach ($db->query("SELECT entry_id, comp_no, volume FROM truck_topup_items WHERE entry_id IN (" . implode(',', $ids) . ") ORDER BY comp_no") as $i) { $by[(int)$i['entry_id']][] = $i; }
+            foreach ($rows as $k => $r) { $rows[$k]['items'] = $by[(int)$r['id']] ?? []; }
+        }
+        $out['rows'] = $rows; return $out;
+    }
+    function lt_topup_accounts(): array {
+        lt_topup_init(); $o = [];
+        foreach (lt_trucks_load() as $t) { if (trim((string)$t['account']) !== '') { $o[(string)$t['account']] = (string)$t['account']; } }
+        foreach (pafuel_db()->query("SELECT DISTINCT account FROM truck_topup_entries WHERE account <> ''") as $r) { $o[(string)$r['account']] = (string)$r['account']; }
+        natcasesort($o); return array_values($o);
+    }
+    /* Is this sanction row in force today? BANNED: until lifted. SUSPENDED: until the chosen date (that day it is lifted). */
+    function lt_sanction_in_force(array $r): bool {
+        if (!empty($r['lifted_at'])) { return false; }
+        if (($r['sanction'] ?? '') === 'BANNED') { return true; }
+        $u = lt_expiry_norm($r['until_date'] ?? '');
+        return $u !== '' && $u > lt_now()->format('Y-m-d');
+    }
+    function lt_sanction_state(array $r): string {
+        if (!empty($r['lifted_at'])) { return 'LIFTED'; }
+        if (lt_sanction_in_force($r)) { return (string)$r['sanction']; }
+        return 'ENDED';
+    }
+    /* [plate => sanction row] for every plate that is suspended / banned right now */
+    function lt_sanctions_active(): array {
+        lt_topup_init(); $o = [];
+        foreach (pafuel_db()->query("SELECT * FROM truck_sanctions WHERE lifted_at IS NULL ORDER BY id") as $r) {
+            $p = lt_plate($r['plate']);
+            if (lt_sanction_in_force($r)) { $o[$p] = $r; } else { unset($o[$p]); }
+        }
+        return $o;
+    }
+    function lt_sanctions_overlay(array $trucks): array {
+        try {
+            $sx = lt_sanctions_active();
+            foreach ($trucks as $k => $t) {
+                $p = lt_plate($t['plate'] ?? '');
+                if (isset($sx[$p]) && ($t['status'] ?? '') === 'ACTIVE') { $trucks[$k]['status'] = (string)$sx[$p]['sanction']; $trucks[$k]['sanction'] = $sx[$p]; }
+            }
+        } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('[PA FUEL sanctions] ' . $e->getMessage()); }
+        return $trucks;
+    }
+    function lt_sanction_history(string $plate): array {
+        lt_topup_init();
+        $st = pafuel_db()->prepare("SELECT * FROM truck_sanctions WHERE plate = ? ORDER BY created_at DESC, id DESC");
+        $st->execute([lt_plate($plate)]);
+        return $st->fetchAll();
+    }
+    /* Issue a NOV. Any sanction still in force on this plate is closed first (so a suspension can be upgraded to a ban). */
+    function lt_sanction_apply(string $plate, string $driver, string $type, string $until, string $reason, string $user): void {
+        lt_topup_init(); $db = pafuel_db(); $now = lt_now()->format('Y-m-d H:i:s'); $plate = lt_plate($plate);
+        $db->beginTransaction();
+        try {
+            $up = $db->prepare("UPDATE truck_sanctions SET lifted_at = ?, lifted_by = ?, lift_note = ? WHERE plate = ? AND lifted_at IS NULL");
+            $up->execute([$now, lt_text($user, 60), 'Replaced by a new NOV', $plate]);
+            $in = $db->prepare("INSERT INTO truck_sanctions (plate, driver, sanction, until_date, reason, created_by, created_at) VALUES (?,?,?,?,?,?,?)");
+            $in->execute([$plate, lt_text($driver, 80), $type, $type === 'SUSPENDED' ? $until : null, $reason !== '' ? lt_text($reason, 255) : null, lt_text($user, 60), $now]);
+            $db->commit();
+        } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $db->rollBack(); throw $e; }
+    }
+    /* Reactivate: lift whatever sanction is open on this plate. */
+    function lt_sanction_lift(string $plate, string $user, string $note = 'Reactivated'): bool {
+        lt_topup_init();
+        $st = pafuel_db()->prepare("UPDATE truck_sanctions SET lifted_at = ?, lifted_by = ?, lift_note = ? WHERE plate = ? AND lifted_at IS NULL");
+        $st->execute([lt_now()->format('Y-m-d H:i:s'), lt_text($user, 60), $note, lt_plate($plate)]);
+        return $st->rowCount() > 0;
+    }
+    /* Wording for "this truck cannot be loaded" */
+    function lt_block_reason(array $t): string {
+        $s = (string)($t['status'] ?? '');
+        if ($s === 'SUSPENDED') { $u = lt_expiry_norm($t['sanction']['until_date'] ?? ''); return 'is SUSPENDED' . ($u !== '' ? ' until ' . date('M j, Y', strtotime($u)) : '') . ' and cannot be loaded.'; }
+        if ($s === 'BANNED') { return 'is BANNED and cannot be loaded.'; }
+        return 'is INACTIVE and cannot be loaded.';
     }
 
     /* ===== TANK PLANNER INTEGRATION =====================================

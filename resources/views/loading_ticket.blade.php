@@ -5,7 +5,7 @@
     /* PA FUEL 118 frosted-glass watermark background (decorative only; no workflow changes). */
     body{position:relative;background-color:#f1f6f2;background-image:radial-gradient(ellipse at 12% 8%,rgba(34,100,61,.10),transparent 45%),radial-gradient(ellipse at 88% 92%,rgba(198,157,65,.09),transparent 42%)}
     body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background-image:url("assets/logo1.webp");background-repeat:no-repeat;background-position:center center;background-size:min(58vw,620px) auto;opacity:.085;filter:saturate(.85);}
-    .lt-wrap{position:relative;z-index:1;max-width:1100px;font-family:Bahnschrift,'Bahnschrift Light','Segoe UI',Arial,sans-serif}.lt-wrap input,.lt-wrap select,.lt-wrap button{font-family:inherit}.lt-tabs a{display:inline-block;padding:8px 16px;margin-right:4px;border:1px solid #bbb;text-decoration:none;color:inherit;border-radius:4px 4px 0 0}
+    .lt-wrap{position:relative;z-index:1;max-width:100%;font-family:Bahnschrift,'Bahnschrift Light','Segoe UI',Arial,sans-serif}.lt-wrap input,.lt-wrap select,.lt-wrap button{font-family:inherit}.lt-tabs a{display:inline-block;padding:8px 16px;margin-right:4px;border:1px solid #bbb;text-decoration:none;color:inherit;border-radius:4px 4px 0 0}
     .lt-tabs a.on{background:#1f4d2e;color:#fff;border-color:#1f4d2e}   /* unchanged: still the active colour of the Trucks tab */
     /* Per-tab active colours (only the ACTIVE tab is coloured; each tab has its own class) */
     .lt-tabs a.lt-tab-create.on{background:var(--lt-tab);border-color:var(--lt-tab)}     /* Create Ticket = colour of the ACTIVE PHASE (set inline from tks_active_phase()) */
@@ -347,6 +347,8 @@
      <a class="lt-tab-create {!! $tab === 'create' ? 'on' : '' !!}" style="--lt-tab:{{ $ltCreateColor }}" href="{{ $self }}?tab=create">Create Ticket</a>
      <a class="lt-tab-history {!! $tab === 'history' ? 'on' : '' !!}" href="{{ $self }}?tab=history">Ticket History</a>
      <a class="lt-tab-trucks {!! $tab === 'trucks' ? 'on' : '' !!}" href="{{ $self }}?tab=trucks">Trucks</a>
+     <a class="lt-tab-topup {!! $tab === 'topup' ? 'on' : '' !!}" href="{{ $self }}?tab=topup">Top Up</a>
+     <a class="lt-tab-tuhistory {!! $tab === 'tuhistory' ? 'on' : '' !!}" href="{{ $self }}?tab=tuhistory">Top Up History</a>
     </div>
  <div class="lt-box">
 
@@ -555,7 +557,7 @@ window.addEventListener('load', function () {
 
                 <option value="{{ $match['driver'] }}">
                     {{ $match['driver'] }}
-                    {!! $match['status'] !== 'ACTIVE' ? ' - INACTIVE' : '' !!}
+                    {!! $match['status'] !== 'ACTIVE' ? ' - ' . h($match['status']) : '' !!}
                 </option>
 
             @endforeach
@@ -575,7 +577,7 @@ window.addEventListener('load', function () {
              h($plateQ) .
              ' / ' .
              h($truck['driver']) .
-             ' is INACTIVE and cannot be loaded.</div>';
+             ' ' . h(lt_block_reason($truck)) . '</div>';
 
         $truck = null;
     } ?>
@@ -585,7 +587,7 @@ window.addEventListener('load', function () {
     <div class="lt-msg err">
         Truck {{ $plateQ }} /
         {{ $truck['driver'] }}
-        is INACTIVE and cannot be loaded.
+        {{ lt_block_reason($truck) }}
     </div>
 
     <?php $truck = null; ?>
@@ -1309,9 +1311,257 @@ suggestCompartmentSealEnd(true);
      @endforeach</table></div>
      @endif
 
+    @elseif ($tab === 'topup' || $tab === 'tuhistory')<?php lt_topup_init(); $trucks = lt_trucks_load(); $show = (string)($_GET['show'] ?? '');
+        $canTopup = lt_can_manage() || app_is_admin() || app_is_operator(); $tuNow = lt_now(); $tuToday = $tuNow->format('Y-m-d');
+        $tuTom = (clone $tuNow)->modify('+1 day')->format('Y-m-d'); $tuDef = (clone $tuNow)->modify('+7 days')->format('Y-m-d');
+        $tuTz = new DateTimeZone(LT_TZ);
+        $tuD = function ($v, $f = 'M j, Y') { $v = (string)$v; return $v === '' ? '-' : date($f, strtotime($v)); };
+        $tuL = function ($n) { return number_format((int)$n) . ' L'; };
+        $tuPill = function (array $t) {
+            $s = (string)($t['status'] ?? '');
+            if ($s === 'SUSPENDED') { return '<span class="tu-pill suspended">Suspended</span><span class="tu-until">until ' . h(date('M j, Y', strtotime((string)($t['sanction']['until_date'] ?? '')))) . '</span>'; }
+            return '<span class="tu-pill ' . ($s === 'BANNED' ? 'banned' : ($s === 'ACTIVE' ? 'active' : 'inactive')) . '">' . h(ucfirst(strtolower($s))) . '</span>';
+        }; ?>
+     <style>
+      .tu{--forest:#1f4d33;--forest-2:#12301f;--ink:#12261b;--muted:#5b7064;--line:#d9e5dd;--surface:#fff;--surface-2:#f3f7f4;--red:#b3343a;--gray:#6a6f6c;--focus:#2f8f5b;--ok-bg:#d9f4e1;--ok-ink:#13602f;--warn-bg:#fff0cc;--warn-ink:#7a4800;--bad-bg:#fbe1e3;--bad-ink:#8e1e25;--tint:#e9f6ee;--overlay:rgba(10,24,16,.5);color:var(--ink)}
+      .tu *{box-sizing:border-box}.tu button,.tu input,.tu select,.tu textarea{font:inherit;color:inherit}.tu :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+      .tu-toolbar{display:grid;gap:12px;margin:0 0 16px}.tu-trow{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+      .tu-search{flex:1 1 260px;max-width:300px;display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:0 14px;height:40px;background:var(--surface)}
+      .tu-search svg{width:16px;height:16px;flex:none;color:var(--muted)}.tu-search input{border:0;background:transparent;width:100%;min-width:0;outline:none}
+      .tu-search:focus-within{border-color:var(--focus);box-shadow:0 0 0 2px rgba(47,143,91,.3)}
+      .tu-meta{margin-left:auto;color:var(--muted);font-size:13px}
+      .tu-btn{font-weight:800;font-size:12px;letter-spacing:.03em;text-transform:uppercase;border:0;border-radius:4px;padding:0 14px;height:32px;cursor:pointer;color:#fff!important;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;text-decoration:none;background:var(--forest)}
+      .tu-btn.lg{height:40px;padding:0 18px;font-size:13px}.tu-btn.danger{background:var(--red)}.tu-btn.gray{background:var(--gray)}
+      .tu-btn.ghost{background:transparent;color:var(--ink)!important;border:1px solid var(--line)}.tu-btn:hover:not(:disabled){filter:brightness(1.12)}.tu-btn:disabled{opacity:.4;cursor:not-allowed}
+      .tu-wrap{overflow-x:auto;border-radius:8px;border:1px solid var(--line)}
+      table.tu-grid{width:100%;border-collapse:collapse;min-width:960px}
+      .tu-grid thead th{background:linear-gradient(90deg,var(--forest-2),var(--forest));color:#fff;font-weight:800;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;text-align:left;padding:13px 12px;white-space:nowrap;border:0}
+      .tu-grid td{padding:12px;border:0;border-top:1px solid var(--line);vertical-align:middle;font-weight:500;font-size:13.5px;text-transform:uppercase;letter-spacing:.01em}
+      .tu-grid tbody tr:nth-child(even) td{background:var(--surface-2)}.tu-grid td.num,.tu-grid th.num{text-align:right}.tu-grid td b{font-weight:800}
+      .tu-nums{font-variant-numeric:tabular-nums}.tu-vol{color:var(--ok-ink);font-weight:800}.tu-zero{color:var(--muted)}
+      .tu-actions{display:flex;gap:6px;flex-wrap:nowrap}
+      .tu-empty{text-align:center;color:var(--muted);padding:36px 12px!important;text-transform:none!important}
+      .tu-pill{display:inline-block;font-weight:800;font-size:11.5px;letter-spacing:.06em;padding:3px 9px;border-radius:4px;text-transform:uppercase}
+      .tu-pill.active{background:var(--ok-bg);color:var(--ok-ink)}.tu-pill.suspended{background:var(--warn-bg);color:var(--warn-ink)}.tu-pill.banned{background:var(--bad-bg);color:var(--bad-ink)}.tu-pill.inactive{background:#e5e7eb;color:#4b5563}
+      .tu-until{display:block;font-size:11.5px;color:var(--warn-ink);margin-top:3px;text-transform:none;font-weight:600}
+      .tu-back{display:inline-flex;align-items:center;gap:6px;background:none;border:0;cursor:pointer;font-weight:800;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--forest)!important;padding:4px 0;margin-bottom:12px;text-decoration:none}.tu-back svg{width:16px;height:16px}
+      .tu-head{display:flex;align-items:center;gap:14px;margin-bottom:18px}.tu-icon{width:48px;height:48px;border-radius:14px;background:var(--ok-bg);color:var(--ok-ink);display:grid;place-items:center;flex:none}.tu-icon svg{width:24px;height:24px}
+      .tu-head h2{margin:0;font-weight:800;font-size:26px;letter-spacing:.01em;text-transform:uppercase}.tu-head p{margin:2px 0 0;color:var(--muted);font-size:12.5px}
+      .tu-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(176px,1fr));gap:12px;margin-bottom:20px}
+      .tu-card{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--surface-2);min-width:0}
+      .tu-card small{display:block;font-weight:700;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}.tu-card strong{font-weight:800;font-size:15px;text-transform:uppercase;overflow-wrap:anywhere}.tu-card strong.soft{font-weight:600;text-transform:none}
+      .tu-notice{border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:13.5px}.tu-notice.warn{background:var(--warn-bg);color:var(--warn-ink)}.tu-notice.bad{background:var(--bad-bg);color:var(--bad-ink)}
+      .tu-sec{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 10px}.tu-sec h3{margin:0;font-weight:800;font-size:17px;text-transform:uppercase;letter-spacing:.03em}.tu-sec span{color:var(--muted);font-size:13px}
+      table.tu-comp{border-collapse:separate;border-spacing:0;width:100%}.tu-comp th,.tu-comp td{padding:11px 12px;text-align:left;border:0;border-bottom:1px solid var(--line);min-width:92px;font-size:14px}
+      .tu-comp thead th{font-weight:700;background:var(--surface);color:var(--ink)}.tu-comp tbody td{font-weight:500}.tu-comp tbody tr:last-child td{border-bottom:0}
+      .tu-comp .rowh{position:sticky;left:0;z-index:1;min-width:150px;background:linear-gradient(90deg,var(--forest-2),var(--forest));color:#fff;font-weight:800;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase}
+      .tu-comp tbody tr:nth-child(even) td:not(.rowh){background:var(--surface-2)}.tu-comp .cap{font-weight:800}.tu-comp td.has{background:var(--tint)!important}.tu-comp td.entry{padding:7px 8px}
+      .tu-amt{display:flex;align-items:center;border:1px solid var(--line);border-radius:6px;background:var(--surface);overflow:hidden}.tu-amt:focus-within{border-color:var(--focus);box-shadow:0 0 0 2px rgba(47,143,91,.3)}
+      .tu-amt input{width:100%;min-width:0;border:0;background:transparent;padding:8px 4px 8px 10px;outline:none;font-variant-numeric:tabular-nums;font-weight:700}.tu-amt span{padding:0 9px 0 2px;color:var(--muted);font-size:12px;font-weight:700}
+      .tu-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:18px 0 14px}
+      .tu-stat{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--surface)}.tu-stat small{display:block;font-weight:700;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+      .tu-stat strong{display:block;font-size:24px;font-weight:800;margin-top:2px;font-variant-numeric:tabular-nums}.tu-stat.hl{background:var(--tint);border-color:#a9d3b8}.tu-stat.hl strong{color:var(--ok-ink)}
+      .tu-btnrow{display:flex;gap:8px;flex-wrap:wrap}.tu-totalline{margin:14px 0 0;font-size:14px}.tu-totalline b{font-size:15px}
+      .tu-chips{display:flex;flex-wrap:wrap;gap:5px}.tu-chip{font-weight:700;font-size:12px;background:var(--tint);color:var(--ok-ink);border-radius:4px;padding:2px 7px;text-transform:none;white-space:nowrap}.tu-chip b{font-weight:800}
+      .tu-filters{display:grid;gap:12px;margin-bottom:16px}.tu-frow{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.tu-frow.fields{align-items:flex-end}.tu-frow.fields .tu-field{flex:1 1 150px}
+      .tu-qchips{display:flex;flex-wrap:wrap;gap:6px}.tu-qchip{font-weight:700;font-size:13px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);cursor:pointer}.tu-qchip[aria-pressed="true"]{background:var(--forest);border-color:var(--forest);color:#fff}
+      .tu-seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.tu-seg button{border:0;background:var(--surface);padding:0 14px;height:40px;font-weight:700;font-size:13.5px;cursor:pointer}.tu-seg button[aria-pressed="true"]{background:var(--forest);color:#fff}
+      .tu-field.tu-inl select{height:40px;padding:0 10px;min-width:150px}.tu-toolbar .tu-field.tu-inl{flex:0 1 auto}
+      .tu-field{display:flex;flex-direction:column;gap:5px;min-width:0}.tu-field label{font-weight:700;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+      .tu-field input,.tu-field textarea,.tu-field select{border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:9px 11px;width:100%;min-width:0}.tu-field textarea{resize:vertical;min-height:64px}
+      .tu-bar{height:5px;border-radius:3px;background:var(--line);margin-top:5px;min-width:100px;overflow:hidden}.tu-bar i{display:block;height:100%;background:var(--focus)}
+      .tu-th-sub{opacity:.75;font-weight:700}.tu-pager{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:12px;color:var(--muted);font-size:13px}
+      .tu-overlay{position:fixed;inset:0;z-index:9999;background:var(--overlay);display:grid;place-items:center;padding:16px}.tu-overlay[hidden]{display:none}
+      .tu-modal{background:var(--surface);border-radius:12px;width:100%;max-width:480px;max-height:100%;overflow:auto;padding:22px;border:1px solid var(--line);box-shadow:0 20px 60px rgba(0,0,0,.3)}
+      .tu-modal h2{margin:0 0 4px;font-size:22px;font-weight:800;text-transform:uppercase;letter-spacing:.01em}.tu-modal .who{margin:0 0 16px;color:var(--muted);font-size:13.5px}.tu-modal .tu-btnrow{justify-content:flex-end;margin-top:18px}
+      .tu-choices{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}.tu-choice{position:relative}.tu-choice input{position:absolute;opacity:0;inset:0;cursor:pointer;margin:0}
+      .tu-choice div{border:2px solid var(--line);border-radius:10px;padding:12px;height:100%}.tu-choice b{display:block;font-size:16px;text-transform:uppercase;letter-spacing:.02em}.tu-choice span{font-size:12.5px;color:var(--muted)}
+      .tu-choice input:checked + div{border-color:var(--red);background:var(--bad-bg)}.tu-choice input:focus-visible + div{outline:2px solid var(--focus);outline-offset:2px}
+      .tu-stack{display:grid;gap:12px}.tu-hint{font-size:12.5px;color:var(--muted);margin:0}.tu-err{color:var(--bad-ink);font-size:12.5px;margin:0}.tu-lbl{font-weight:700;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+      @media (max-width:560px){.tu-choices{grid-template-columns:1fr}.tu-meta{margin-left:0;width:100%}}
+     </style>
+     <div class="tu">
+     @if ($tab === 'tuhistory')<?php
+        $thM = (string)($_GET['mode'] ?? 'entries'); if (!in_array($thM, ['entries', 'trucks'], true)) { $thM = 'entries'; }
+        $thR = (string)($_GET['range'] ?? 'all'); if (!in_array($thR, ['all', 'today', '7d', 'month', 'custom'], true)) { $thR = 'all'; }
+        $thFrom = lt_expiry_norm($_GET['from'] ?? ''); $thTo = lt_expiry_norm($_GET['to'] ?? '');
+        if ($thR === 'all') { $thFrom = ''; $thTo = ''; } elseif ($thR === 'today') { $thFrom = $tuToday; $thTo = $tuToday; }
+        elseif ($thR === '7d') { $thFrom = (clone $tuNow)->modify('-6 days')->format('Y-m-d'); $thTo = ''; } elseif ($thR === 'month') { $thFrom = $tuNow->format('Y-m-01'); $thTo = ''; }
+        $thF = ['q' => trim((string)($_GET['q'] ?? '')), 'account' => trim((string)($_GET['account'] ?? '')), 'from' => $thFrom, 'to' => $thTo, 'min' => (int)preg_replace('/\D/', '', (string)($_GET['min'] ?? '')), 'sort' => (string)($_GET['sort'] ?? 'new')];
+        if (!in_array($thF['sort'], ['new', 'old', 'high', 'low'], true)) { $thF['sort'] = 'new'; }
+        $thPer = 50; $thPage = max(1, (int)($_GET['page'] ?? 1));
+        $thRes = lt_topup_hist_search($thF, $thM, $thPer, ($thPage - 1) * $thPer);
+        $thPages = max(1, (int)ceil($thRes['count'] / $thPer)); if ($thM === 'entries' && $thPage > $thPages) { $thPage = $thPages; $thRes = lt_topup_hist_search($thF, $thM, $thPer, ($thPage - 1) * $thPer); }
+        $thAcc = lt_topup_accounts();
+        $thQs = function (int $pg) use ($thF, $thM, $thR) { $a = ['tab' => 'tuhistory', 'mode' => $thM, 'range' => $thR, 'q' => $thF['q'], 'account' => $thF['account'], 'from' => $thF['from'], 'to' => $thF['to'], 'min' => $thF['min'] ?: '', 'sort' => $thF['sort']]; $a = array_filter($a, function ($v) { return $v !== '' && $v !== null; }); if ($pg > 1) { $a['page'] = $pg; } return http_build_query($a); };
+        $thAny = $thF['q'] !== '' || $thF['account'] !== '' || $thF['from'] !== '' || $thF['to'] !== '' || $thF['min'] > 0;
+        $thMax = 1; foreach ($thRes['rows'] as $r0) { if ($thM === 'trucks' && (int)$r0['tot'] > $thMax) { $thMax = (int)$r0['tot']; } } ?>
+     <form method="get" id="thForm" class="tu-filters"><input type="hidden" name="tab" value="tuhistory"><input type="hidden" name="range" id="thRange" value="{{ $thR }}">
+      <div class="tu-frow"><div class="tu-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="thSearch" name="q" type="search" aria-label="Search top up history" placeholder="Search Plate, Driver or Hauler" value="{{ $thF['q'] }}" maxlength="100" autocomplete="off"></div>
+       <div class="tu-seg" role="group" aria-label="View"><button type="submit" name="mode" value="entries" aria-pressed="{{ $thM === 'entries' ? 'true' : 'false' }}">Entries</button><button type="submit" name="mode" value="trucks" aria-pressed="{{ $thM === 'trucks' ? 'true' : 'false' }}">By truck</button></div>
+       <span class="tu-meta">{{ number_format($thRes['count']) }} {{ $thRes['count'] === 1 ? 'entry' : 'entries' }} &middot; {{ $tuL($thRes['sum']) }} topped up</span></div>
+      <div class="tu-frow"><div class="tu-qchips" role="group" aria-label="Date range">@foreach (['all' => 'All time', 'today' => 'Today', '7d' => 'Last 7 days', 'month' => 'This month'] as $rk => $rl)<button type="button" class="tu-qchip" data-range="{{ $rk }}" aria-pressed="{{ $thR === $rk ? 'true' : 'false' }}">{{ $rl }}</button>@endforeach</div></div>
+      <div class="tu-frow fields">
+       <div class="tu-field"><label for="thFrom">From</label><input type="date" id="thFrom" name="from" value="{{ $thFrom }}"></div>
+       <div class="tu-field"><label for="thTo">To</label><input type="date" id="thTo" name="to" value="{{ $thTo }}"></div>
+       <div class="tu-field"><label for="thAccount">Account</label><select id="thAccount" name="account"><option value="">All accounts</option>@foreach ($thAcc as $ac)<option value="{{ $ac }}"{!! $thF['account'] === $ac ? ' selected' : '' !!}>{{ $ac }}</option>@endforeach</select></div>
+       <div class="tu-field"><label for="thMin">Min top up per entry (L)</label><input id="thMin" name="min" inputmode="numeric" placeholder="0" value="{{ $thF['min'] > 0 ? $thF['min'] : '' }}"></div>
+       @if ($thM === 'entries')<div class="tu-field"><label for="thSort">Sort by</label><select id="thSort" name="sort">@foreach (['new' => 'Newest first', 'old' => 'Oldest first', 'high' => 'Most total top up', 'low' => 'Least total top up'] as $sk => $sl)<option value="{{ $sk }}"{!! $thF['sort'] === $sk ? ' selected' : '' !!}>{{ $sl }}</option>@endforeach</select></div>@endif
+       <a class="tu-btn ghost lg" href="{{ $self }}?tab=tuhistory&mode={{ $thM }}">Reset</a></div>
+     </form>
+     <div class="tu-wrap"><table class="tu-grid" style="min-width:860px">
+     @if ($thM === 'trucks')
+      <thead><tr><th>Rank</th><th>Plate Number</th><th>Account</th><th>Driver</th><th class="num">Entries</th><th>Total Top Up</th><th>Last Top Up</th></tr></thead><tbody>
+      @foreach ($thRes['rows'] as $ri => $g)
+       <tr><td><b>#{{ $ri + 1 }}</b></td><td><b>{{ $g['plate'] }}</b></td><td>{{ $g['account'] !== '' ? $g['account'] : '-' }}</td><td>{{ $g['driver'] !== '' ? $g['driver'] : '-' }}</td><td class="num tu-nums">{{ (int)$g['n'] }}</td>
+        <td><span class="tu-vol tu-nums">+{{ $tuL($g['tot']) }}</span><div class="tu-bar"><i style="width:{!! max(4, (int)round($g['tot'] / $thMax * 100)) !!}%"></i></div></td><td>{{ $tuD($g['last_at'], 'M j, Y, g:i A') }}</td></tr>
+      @endforeach
+      @if (!$thRes['rows'])<tr><td colspan="7" class="tu-empty">No top ups match these filters.</td></tr>@endif
+     @else
+      <thead><tr><th>Date &amp; Time</th><th>Plate Number</th><th>Account</th><th>Driver</th><th>Compartments</th><th class="num">Total Top Up</th></tr></thead><tbody>
+      @foreach ($thRes['rows'] as $h)
+       <tr><td>{{ $tuD($h['created_at'], 'M j, Y, g:i A') }}</td><td><b>{{ $h['plate'] }}</b></td><td>{{ $h['account'] !== '' ? $h['account'] : '-' }}</td><td>{{ $h['driver'] !== '' ? $h['driver'] : '-' }}</td>
+        <td><div class="tu-chips">@foreach ($h['items'] as $it)<span class="tu-chip">C{{ (int)$it['comp_no'] }} <b>+{{ $tuL($it['volume']) }}</b></span>@endforeach</div></td><td class="num tu-vol tu-nums">+{{ $tuL($h['total']) }}</td></tr>
+      @endforeach
+      @if (!$thRes['rows'])<tr><td colspan="6" class="tu-empty">{{ $thAny ? 'No top ups match these filters.' : 'No top ups recorded yet.' }}</td></tr>@endif
+     @endif
+     </tbody></table></div>
+     @if ($thM === 'entries' && $thPages > 1)
+     <div class="tu-pager"><span>Page {!! (int)$thPage !!} of {!! (int)$thPages !!}</span><span>
+      @if ($thPage > 1)<a class="tu-btn ghost" href="{{ $self }}?{{ $thQs($thPage - 1) }}">&laquo; Previous</a>@endif
+      @if ($thPage < $thPages) <a class="tu-btn ghost" href="{{ $self }}?{{ $thQs($thPage + 1) }}">Next &raquo;</a>@endif</span></div>
+     @endif
+     <script>
+     (function(){var f=document.getElementById('thForm'),rg=document.getElementById('thRange'),q=document.getElementById('thSearch'),t;
+      var KEY='tuhSearchFocus';
+      try{if(sessionStorage.getItem(KEY)){sessionStorage.removeItem(KEY);q.focus();var l=q.value.length;q.setSelectionRange(l,l);}}catch(e){}
+      document.querySelectorAll('.tu-qchip').forEach(function(b){b.addEventListener('click',function(){rg.value=b.dataset.range;f.submit();});});
+      ['thFrom','thTo'].forEach(function(id){document.getElementById(id).addEventListener('change',function(){rg.value='custom';f.submit();});});
+      ['thAccount','thMin','thSort'].forEach(function(id){var el=document.getElementById(id);if(el){el.addEventListener('change',function(){f.submit();});}});
+      document.getElementById('thMin').addEventListener('input',function(e){var v=e.target.value.replace(/\D/g,'').slice(0,6);if(v!==e.target.value){e.target.value=v;}});
+      q.addEventListener('input',function(){clearTimeout(t);t=setTimeout(function(){try{sessionStorage.setItem(KEY,'1');}catch(e){}f.submit();},500);});
+     })();
+     </script>
+     @elseif ($show !== '' && isset($trucks[$show]))<?php $tr = $trucks[$show]; $tuP = lt_plate($tr['plate']); $tuTodayAll = lt_topup_today(); $tuDayC = $tuTodayAll[$tuP]['comps'] ?? []; $tuDayT = (int)($tuTodayAll[$tuP]['total'] ?? 0); $tuCaps = lt_active($tr); $tuOk = $tr['status'] === 'ACTIVE'; $tuSanc = $tr['sanction'] ?? null; ?>
+     <a class="tu-back" href="{{ $self }}?tab=topup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>Back to Top Up</a>
+     <div class="tu-head"><div class="tu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h11v10H3zM14 9h4l3 3v4h-7"/><circle cx="7.5" cy="17.5" r="1.8"/><circle cx="17.5" cy="17.5" r="1.8"/></svg></div><div><h2>Truck {{ $tr['plate'] }}</h2><p>Vehicle profile and top up activity</p></div></div>
+     @if (!$tuOk)<div class="tu-notice {!! $tr['status'] === 'BANNED' ? 'bad' : 'warn' !!}">This truck {{ lt_block_reason($tr) }} Top ups cannot be recorded until it is reactivated.@if (trim((string)($tuSanc['reason'] ?? '')) !== '') Reason on file: {{ $tuSanc['reason'] }}@endif</div>@endif
+     <div class="tu-cards">
+      <div class="tu-card"><small>Account</small><strong>{{ $tr['account'] }}</strong></div>
+      <div class="tu-card"><small>Hauler</small><strong>{{ $tr['hauler'] }}</strong></div>
+      <div class="tu-card"><small>Hauler address</small><strong>{{ ($tr['hauler_address'] ?? '') !== '' ? $tr['hauler_address'] : '-' }}</strong></div>
+      <div class="tu-card"><small>Driver</small><strong>{{ $tr['driver'] }}</strong></div>
+      <div class="tu-card"><small>Seal count</small><strong>{{ $tr['seals'] !== '' ? $tr['seals'] : '-' }}</strong></div>
+      <div class="tu-card"><small>Truck status</small>{!! $tuPill($tr) !!}</div>
+      <div class="tu-card"><small>Compartments</small><strong>{!! (int)$tr['n'] !!}</strong></div>
+      @foreach (LT_TRUCK_DOCS as $dk => $dl)<?php $dExp = $tr[$dk . '_expiry'] ?? ''; ?>
+       <div class="tu-card"><small>{{ $dl }}</small><strong class="soft">{{ $dExp !== '' ? date('M d, Y', strtotime($dExp)) : 'No expiry date' }}</strong></div>
+      @endforeach
+     </div>
+     <div class="tu-sec"><h3>Top up per compartment</h3><span>Fill only the compartments that received a top up. The daily totals reset at midnight and every entry stays in Top Up History.</span></div>
+     <form method="post" id="tuForm" autocomplete="off"><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="topup_record"><input type="hidden" name="truck_key" value="{{ $tr['key'] }}">
+      <div class="tu-wrap"><table class="tu-comp"><thead><tr><th class="rowh">Compartment</th><?php foreach ($tuCaps as $i => $c) { echo '<th>' . (int)$i . '</th>'; } ?></tr></thead><tbody>
+       <tr><td class="rowh">Capacity (L)</td><?php foreach ($tuCaps as $c) { echo '<td class="cap tu-nums">' . h(number_format($c)) . '</td>'; } ?></tr>
+       <tr><td class="rowh">Top up today (L)</td><?php foreach ($tuCaps as $i => $c) { $v = (int)($tuDayC[$i] ?? 0); echo '<td class="tu-nums' . ($v ? '' : ' tu-zero') . '">' . ($v ? '+' . h(number_format($v)) : '0') . '</td>'; } ?></tr>
+       @if ($canTopup && $tuOk)<tr><td class="rowh">New top up (L)</td><?php foreach ($tuCaps as $i => $c) { echo '<td class="entry" id="cell-' . (int)$i . '"><div class="tu-amt"><input class="tu-in" name="topup[' . (int)$i . ']" inputmode="numeric" autocomplete="off" placeholder="0" aria-label="New top up in compartment ' . (int)$i . ', liters"><span>L</span></div></td>'; } ?></tr>@endif
+      </tbody></table></div>
+      <p class="tu-totalline">Total volume: <b class="tu-nums">{{ number_format(array_sum($tuCaps)) }} L</b></p>
+      <div class="tu-summary">
+       <div class="tu-stat hl"><small>New top up (this entry)</small><strong id="sNew">0 L</strong></div>
+       <div class="tu-stat"><small>Compartments topped up</small><strong id="sCount">0</strong></div>
+       <div class="tu-stat"><small>Total top up today</small><strong id="sAll" data-base="{!! (int)$tuDayT !!}">{{ number_format($tuDayT) }} L</strong></div>
+      </div>
+      @if ($canTopup && $tuOk)<div class="tu-btnrow"><button type="submit" class="tu-btn lg" id="tuRecord" disabled>Record Top Up</button><button type="button" class="tu-btn ghost lg" id="tuClear">Clear</button></div>@endif
+     </form>
+     @if ($canTopup && $tuOk)<script>
+     (function(){var f=document.getElementById('tuForm'),ins=[].slice.call(document.querySelectorAll('.tu-in')),btn=document.getElementById('tuRecord'),plate={!! json_encode((string)$tr['plate']) !!};
+      function fmt(n){return n.toLocaleString('en-US');}
+      function val(i){var v=parseInt(i.value,10);return v>0?v:0;}
+      function sum(){var t=0,n=0;ins.forEach(function(i){var v=val(i),c=document.getElementById('cell-'+i.name.replace(/\D/g,''));if(v>0){t+=v;n++;}if(c){c.classList.toggle('has',v>0);}});return {t:t,n:n};}
+      function calc(){var s=sum(),all=document.getElementById('sAll');document.getElementById('sNew').textContent=fmt(s.t)+' L';document.getElementById('sCount').textContent=s.n;all.textContent=fmt(parseInt(all.dataset.base,10)+s.t)+' L';btn.disabled=s.t===0;}
+      ins.forEach(function(i){i.addEventListener('input',function(){var v=i.value.replace(/\D/g,'').slice(0,5);if(v!==i.value){i.value=v;}calc();});});calc();
+      document.getElementById('tuClear').addEventListener('click',function(){ins.forEach(function(i){i.value='';});calc();});
+      /* Enter in a field never saves: only the Record Top Up button does, and it asks first */
+      f.addEventListener('keydown',function(e){if(e.key==='Enter'&&e.target.tagName!=='BUTTON'){e.preventDefault();}});
+      f.addEventListener('submit',function(e){var lines=[];
+       ins.forEach(function(i){if(val(i)>0){lines.push('Compartment '+i.name.replace(/\D/g,'')+':  +'+fmt(val(i))+' L');}});
+       if(!lines.length){e.preventDefault();return;}
+       if(!confirm('Record this top up for truck '+plate+'?\n\n'+lines.join('\n')+'\n\nTotal: '+fmt(sum().t)+' L')){e.preventDefault();}});
+     })();
+     </script>@endif
+     @else<?php $sq = trim((string)($_GET['q'] ?? '')); $tuTodayAll = lt_topup_today(); $cnt = 0;
+        $fSt = strtoupper(trim((string)($_GET['status'] ?? ''))); if (!in_array($fSt, ['ACTIVE', 'SUSPENDED', 'BANNED', 'INACTIVE'], true)) { $fSt = ''; }
+        $fTd = (string)($_GET['today'] ?? ''); if (!in_array($fTd, ['with', 'none'], true)) { $fTd = ''; }
+        $fAc = trim((string)($_GET['account'] ?? '')); $tuAccs = []; foreach ($trucks as $tx0) { if (trim((string)$tx0['account']) !== '') { $tuAccs[(string)$tx0['account']] = (string)$tx0['account']; } } natcasesort($tuAccs); $tuAccs = array_values($tuAccs);
+        $tuFiltered = $sq !== '' || $fSt !== '' || $fTd !== '' || $fAc !== ''; ?>
+     <form method="get" class="tu-toolbar" role="search"><input type="hidden" name="tab" value="topup"><div class="tu-trow"><div class="tu-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input name="q" type="search" aria-label="Search trucks" placeholder="Search Plate, Driver or Hauler" value="{{ $sq }}" maxlength="100" autocomplete="off"></div>
+      <button class="tu-btn lg">Search</button></div>
+      <div class="tu-trow"><div class="tu-field tu-inl"><label for="tuFSt">Status</label><select id="tuFSt" name="status"><option value="">All status</option>@foreach (['ACTIVE' => 'Active', 'SUSPENDED' => 'Suspended', 'BANNED' => 'Banned', 'INACTIVE' => 'Inactive'] as $sk => $sl)<option value="{{ $sk }}"{!! $fSt === $sk ? ' selected' : '' !!}>{{ $sl }}</option>@endforeach</select></div>
+      <div class="tu-field tu-inl"><label for="tuFAc">Account</label><select id="tuFAc" name="account"><option value="">All accounts</option>@foreach ($tuAccs as $ac)<option value="{{ $ac }}"{!! strcasecmp($fAc, $ac) === 0 ? ' selected' : '' !!}>{{ $ac }}</option>@endforeach</select></div>
+      <div class="tu-field tu-inl"><label for="tuFTd">Top up today</label><select id="tuFTd" name="today"><option value="">All trucks</option><option value="with"{!! $fTd === 'with' ? ' selected' : '' !!}>Topped up today</option><option value="none"{!! $fTd === 'none' ? ' selected' : '' !!}>No top up today</option></select></div>
+      @if ($tuFiltered)<a class="tu-btn ghost lg" href="{{ $self }}?tab=topup">&times; Clear</a>@endif
+      <span class="tu-meta">Top Up Volume shows the current day only. It starts again each day, and every entry stays in Top Up History.</span></div></form>
+     <script>(function(){['tuFSt','tuFAc','tuFTd'].forEach(function(id){var el=document.getElementById(id);if(el){el.addEventListener('change',function(){el.form.submit();});}});})();</script>
+     <div class="tu-wrap"><table class="tu-grid"><thead><tr><th>#</th><th>Plate Number</th><th>Account</th><th>Hauler</th><th>Driver</th><th class="num">Total Volume</th><th class="num">Top Up Volume <span class="tu-th-sub">&middot; Today</span></th><th>Status</th><th>Actions</th></tr></thead><tbody>
+     @foreach ($trucks as $tr)<?php
+        if ($sq !== '') { $hay = strtolower($tr['plate'] . ' ' . $tr['driver'] . ' ' . $tr['hauler'] . ' ' . $tr['account']); $nq = strtolower($sq); if (strpos($hay, $nq) === false && strpos(str_replace(' ', '', $hay), str_replace(' ', '', $nq)) === false) { continue; } }
+        $tuV = (int)($tuTodayAll[lt_plate($tr['plate'])]['total'] ?? 0);
+        if (($fSt !== '' && (string)$tr['status'] !== $fSt) || ($fAc !== '' && strcasecmp((string)$tr['account'], $fAc) !== 0) || ($fTd === 'with' && $tuV <= 0) || ($fTd === 'none' && $tuV > 0)) { continue; }
+        $cnt++; $tuOk = $tr['status'] === 'ACTIVE'; $tuSanc = $tr['sanction'] ?? null; ?>
+      <tr><td><b>#{{ $cnt }}</b></td><td><b>{{ $tr['plate'] }}</b></td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{{ $tr['driver'] }}</td>
+       <td class="num tu-vol tu-nums">{{ number_format(array_sum(lt_active($tr))) }} L</td><td class="num tu-nums {!! $tuV ? 'tu-vol' : 'tu-zero' !!}">{{ ($tuV ? '+' : '') . number_format($tuV) }} L</td><td>{!! $tuPill($tr) !!}</td>
+       <td><div class="tu-actions">@if ($tuOk)<a class="tu-btn" href="{{ $self }}?tab=topup&show={!! urlencode($tr['key']) !!}">Top Up</a>@else<button type="button" class="tu-btn" disabled title="Truck is {{ strtolower($tr['status']) }}">Top Up</button>@endif
+        @if ($canManage)@if ($tuOk)<button type="button" class="tu-btn danger tu-act" data-act="nov" data-key="{{ $tr['key'] }}" data-plate="{{ $tr['plate'] }}" data-driver="{{ $tr['driver'] }}" data-hauler="{{ $tr['hauler'] }}" title="Notice of Violation">NOV</button>@elseif (in_array($tr['status'], ['SUSPENDED', 'BANNED'], true))<button type="button" class="tu-btn gray tu-act" data-act="react" data-key="{{ $tr['key'] }}" data-plate="{{ $tr['plate'] }}" data-driver="{{ $tr['driver'] }}" data-state="{{ $tr['status'] }}" data-until="{{ !empty($tuSanc['until_date']) ? date('M j, Y', strtotime($tuSanc['until_date'])) : '' }}" data-reason="{{ $tuSanc['reason'] ?? '' }}">Reactivate</button>@endif @endif</div></td></tr>
+     @endforeach
+     @if ($cnt === 0)<tr><td colspan="9" class="tu-empty">{{ $tuFiltered ? 'No trucks match these filters.' : 'No trucks yet.' }}</td></tr>@endif
+     </tbody></table></div>
+     <p class="tu-hint" style="margin-top:10px">Showing {!! (int)$cnt !!} of {!! (int)count($trucks) !!} truck(s)</p>
+     @if ($canManage)
+     <div class="tu-overlay" id="tuOverlay" hidden><div class="tu-modal" role="dialog" aria-modal="true" aria-labelledby="tuMTitle">
+      <form method="post" id="novForm" hidden><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_nov"><input type="hidden" name="truck_key" class="tu-key">
+       <h2 id="tuMTitle">Notice of Violation</h2><p class="who" id="novWho"></p>
+       <div class="tu-stack"><div><div class="tu-lbl">Action</div><div class="tu-choices">
+        <label class="tu-choice"><input type="radio" name="nov_type" value="SUSPENDED" checked><div><b>Suspend</b><span>Temporary, lifted on a date you choose.</span></div></label>
+        <label class="tu-choice"><input type="radio" name="nov_type" value="BANNED"><div><b>Ban</b><span>Permanent until someone reactivates it.</span></div></label></div></div>
+        <div class="tu-field" id="novSus"><label for="novUntil">Suspended until</label><input type="date" name="until_date" id="novUntil" min="{{ $tuTom }}" value="{{ $tuDef }}"><p class="tu-hint">The truck can load again after this date. You can also lift it earlier with Reactivate.</p><p class="tu-err" id="novErr" hidden>Pick a date after today.</p></div>
+        <p class="tu-hint" id="novBan" hidden>The truck is banned with no end date. It can still be reactivated later from the Top Up list.</p>
+        <div class="tu-field"><label for="novReason">Violation details (optional)</label><textarea name="reason" id="novReason" maxlength="255" placeholder="What happened during loading?"></textarea></div></div>
+       <div class="tu-btnrow"><button type="button" class="tu-btn ghost lg tu-close">Cancel</button><button type="submit" class="tu-btn danger lg">Issue NOV</button></div></form>
+      <form method="post" id="reactForm" hidden><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_reactivate"><input type="hidden" name="truck_key" class="tu-key">
+       <h2>Reactivate truck</h2><p class="who" id="reactWho"></p><p style="margin:0" id="reactText"></p>
+       <div class="tu-btnrow"><button type="button" class="tu-btn ghost lg tu-close">Cancel</button><button type="submit" class="tu-btn lg">Reactivate</button></div></form>
+     </div></div>
+     <script>
+     (function(){var ov=document.getElementById('tuOverlay'),nf=document.getElementById('novForm'),rf=document.getElementById('reactForm');if(!ov){return;}
+      function close(){ov.hidden=true;nf.hidden=true;rf.hidden=true;}
+      function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+      function mode(){var sus=nf.querySelector('input[name=nov_type]:checked').value==='SUSPENDED';document.getElementById('novSus').hidden=!sus;document.getElementById('novBan').hidden=sus;document.getElementById('novUntil').disabled=!sus;}
+      document.querySelectorAll('.tu-act').forEach(function(b){b.addEventListener('click',function(){
+       ov.querySelectorAll('.tu-key').forEach(function(k){k.value=b.dataset.key;});
+       if(b.dataset.act==='nov'){document.getElementById('novWho').innerHTML='Truck <b>'+esc(b.dataset.plate)+'</b> &middot; '+esc(b.dataset.driver)+' &middot; '+esc(b.dataset.hauler);
+        nf.querySelector('input[name=nov_type][value=SUSPENDED]').checked=true;document.getElementById('novReason').value='';document.getElementById('novUntil').value={!! json_encode($tuDef) !!};document.getElementById('novErr').hidden=true;mode();
+        rf.hidden=true;nf.hidden=false;ov.hidden=false;document.getElementById('novUntil').focus();}
+       else{var was=b.dataset.state==='BANNED'?'banned with no end date':'suspended until '+b.dataset.until;
+        document.getElementById('reactWho').innerHTML='Truck <b>'+esc(b.dataset.plate)+'</b> &middot; '+esc(b.dataset.driver);
+        document.getElementById('reactText').textContent='This truck is currently '+was+'.'+(b.dataset.reason?' Reason on file: '+b.dataset.reason+'.':'')+' Reactivating returns it to Active so it can load and receive top ups again.';
+        nf.hidden=true;rf.hidden=false;ov.hidden=false;rf.querySelector('.tu-btn:not(.ghost)').focus();}});});
+      nf.querySelectorAll('input[name=nov_type]').forEach(function(r){r.addEventListener('change',mode);});
+      ov.querySelectorAll('.tu-close').forEach(function(b){b.addEventListener('click',close);});
+      ov.addEventListener('click',function(e){if(e.target===ov){close();}});
+      document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!ov.hidden){close();}});
+      nf.addEventListener('keydown',function(e){if(e.key==='Enter'&&e.target.tagName!=='TEXTAREA'&&e.target.tagName!=='BUTTON'){e.preventDefault();}});
+      nf.addEventListener('submit',function(e){var t=nf.querySelector('input[name=nov_type]:checked').value,u=document.getElementById('novUntil').value;
+       if(t==='SUSPENDED'&&(!u||u<={!! json_encode($tuToday) !!})){e.preventDefault();document.getElementById('novErr').hidden=false;document.getElementById('novUntil').focus();return;}
+       if(!confirm(t==='BANNED'?'Ban this truck? It stays banned until someone reactivates it.':'Suspend this truck until '+u+'?')){e.preventDefault();}});
+      rf.addEventListener('submit',function(e){if(!confirm('Reactivate this truck now? It will be allowed to load again.')){e.preventDefault();}});
+     })();
+     </script>
+     @endif
+     @endif
+     </div>
     @else<?php $trucks = lt_trucks_load(); $sq = lt_plate($_GET['q'] ?? '');
         $edit = (string)($_GET['edit'] ?? '');
-        $show = (string)($_GET['show'] ?? ''); $isNew = !empty($_GET['new']); ?>@if (($edit !== '' || $isNew) && $canManage)<?php $tr = $edit !== '' ? ($trucks[$edit] ?? null) : null; ?><?php if ($edit !== '' && !$tr) { echo '<div class="lt-msg err">Truck not found.</div>'; }
+        $show = (string)($_GET['show'] ?? ''); $isNew = !empty($_GET['new']); ?>@if (($edit !== '' && $canManage) || ($edit === '' && $isNew && $canAddTruck))<?php $tr = $edit !== '' ? ($trucks[$edit] ?? null) : null; ?><?php if ($edit !== '' && !$tr) { echo '<div class="lt-msg err">Truck not found.</div>'; }
             else { $tr = $tr ?: ['plate' => '', 'account' => '', 'hauler' => '', 'hauler_address' => '', 'driver' => '', 'n' => 7, 'caps' => array_fill(1, 12, 0), 'status' => 'ACTIVE', 'seals' => '', 'expiry' => '', 'or_expiry' => '', 'or_file' => null, 'cr_expiry' => '', 'cr_file' => null, 'cal_expiry' => '', 'cal_file' => null]; ?>
      <h3>{!! $edit !== '' ? 'EDIT TRUCK' : 'ADD TRUCK' !!}</h3>
      <form method="post" enctype="multipart/form-data" id="ltTruckForm"><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_save"><input type="hidden" name="orig" value="{{ $edit }}">
@@ -1405,7 +1655,7 @@ f.querySelectorAll('.lt-docfile').forEach(function(e){e.addEventListener('change
        <input name="q" id="ltSearchQ" type="search" placeholder="Search Plate, Driver or Hauler" aria-label="Search Plate, Driver or Hauler" value="{{ $sq }}" maxlength="100" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
       <button class="lt-btn" id="ltSearchGo">SEARCH</button>
       <button type="button" class="lt-btn g" id="ltClear" data-active="{!! $sq !== '' ? '1' : '0' !!}" data-href="{{ $self }}?tab=trucks"{!! $sq === '' ? ' hidden' : '' !!}>&times; CLEAR</button></form>
-      <?php if ($canManage) { echo '<a class="lt-btn" href="' . h($self) . '?tab=trucks&new=1">ADD TRUCK</a>'; } ?></div><br>
+      <?php if ($canAddTruck) { echo '<a class="lt-btn" href="' . h($self) . '?tab=trucks&new=1">ADD TRUCK</a>'; } ?></div><br>
      <div id="ltResults" class="lt-results{!! $sq !== '' ? ' lt-rise' : '' !!}" style="overflow-x:auto"><table class="lt-t"><tr><th>#</th><th>Plate Number</th><th>Account</th><th>Hauler</th><th>Driver</th><th>Compartments</th><th>Seals</th><th class="lt-total-volume">Total Volume</th><th>Status</th><th>Actions</th></tr>
      <?php $cnt = 0; ?>@foreach ($trucks as $tr)<?php if ($sq !== '') {
     $q = trim($sq);

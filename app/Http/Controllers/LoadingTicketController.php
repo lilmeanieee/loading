@@ -76,7 +76,7 @@ class LoadingTicketController extends LegacyController
                             lt_flash(
                                 'Truck ' . $plate .
                                 ' / ' . $driver .
-                                ' is INACTIVE and cannot be loaded.',
+                                ' ' . lt_block_reason($selectedTruck),
                                 'err'
                             );
 
@@ -220,8 +220,61 @@ class LoadingTicketController extends LegacyController
                         header('Location: ' . basename(pf_self()) . '?view=ticket&no=' . (int)$saved['no'] . '&created=1'); pf_exit();
                     }
 
+                    /* ===== TOP UP / NOV =================================================== */
+                    if ($a === 'topup_record' || $a === 'truck_nov' || $a === 'truck_reactivate') {
+                        $tuKey = (string)($_POST['truck_key'] ?? '');
+                        $tuBack = $a === 'topup_record' && $tuKey !== '' ? 'tab=topup&show=' . urlencode($tuKey) : 'tab=topup';
+                        $tuTrucks = lt_trucks_load();
+                        if ($tuKey === '' || !isset($tuTrucks[$tuKey])) { lt_flash('Truck not found.', 'err'); lt_redirect('tab=topup'); }
+                        $tuTruck = $tuTrucks[$tuKey]; $tuPlate = lt_plate($tuTruck['plate']); $tuUser = lt_user();
+                        $tuUid = (string)($_SESSION['user_id'] ?? '');
+                        try {
+                            if ($a === 'topup_record') {
+                                if (!(lt_can_manage() || app_is_admin() || app_is_operator())) { lt_flash('You are not authorized to record a top up.', 'err'); lt_redirect($tuBack); }
+                            } elseif (!lt_can_manage()) { lt_flash('Only an Administrator can issue a NOV or reactivate a truck.', 'err'); lt_redirect($tuBack); }
+
+                            if ($a === 'topup_record') {
+                                if ($tuTruck['status'] !== 'ACTIVE') { lt_flash('Truck ' . $tuPlate . ' ' . lt_block_reason($tuTruck) . ' Top ups cannot be recorded.', 'err'); lt_redirect($tuBack); }
+                                $tuIn = (isset($_POST['topup']) && is_array($_POST['topup'])) ? $_POST['topup'] : [];
+                                $tuCaps = lt_active($tuTruck); $tuRows = []; $tuErr = '';
+                                foreach ($tuIn as $cn => $cv) {
+                                    $cv = trim((string)$cv); if ($cv === '' || preg_match('/^0+$/', $cv)) { continue; }
+                                    if (!isset($tuCaps[(int)$cn])) { $tuErr = 'Compartment ' . (int)$cn . ' does not exist on this truck.'; break; }
+                                    if (!preg_match('/^\d{1,5}$/', $cv)) { $tuErr = 'Top up for compartment ' . (int)$cn . ' must be a whole number of liters (1 - 99,999).'; break; }
+                                    $tuRows[(int)$cn] = (int)$cv;
+                                }
+                                if ($tuErr === '' && !$tuRows) { $tuErr = 'Enter the top up liters for at least one compartment.'; }
+                                if ($tuErr !== '') { lt_flash($tuErr, 'err'); lt_redirect($tuBack); }
+                                ksort($tuRows);
+                                lt_topup_record($tuTruck, $tuRows, $tuUser);
+                                sec_audit('TRUCK_TOPUP_RECORDED', 'SUCCESS', $tuUid, ['target_type' => 'truck', 'target_id' => $tuPlate, 'liters' => array_sum($tuRows)]);
+                                lt_flash('Top up recorded: ' . number_format(array_sum($tuRows)) . ' L across ' . count($tuRows) . ' compartment' . (count($tuRows) === 1 ? '' : 's') . '.');
+                            } elseif ($a === 'truck_nov') {
+                                $tuType = strtoupper(trim((string)($_POST['nov_type'] ?? '')));
+                                if (!in_array($tuType, ['SUSPENDED', 'BANNED'], true)) { lt_flash('Choose whether the truck is suspended or banned.', 'err'); lt_redirect($tuBack); }
+                                $tuUntil = '';
+                                if ($tuType === 'SUSPENDED') {
+                                    $tuUntil = lt_expiry_norm($_POST['until_date'] ?? '');
+                                    if ($tuUntil === '') { lt_flash('Select the date the suspension will be lifted.', 'err'); lt_redirect($tuBack); }
+                                    if ($tuUntil <= lt_now()->format('Y-m-d')) { lt_flash('The suspension must last until a date later than today.', 'err'); lt_redirect($tuBack); }
+                                }
+                                lt_sanction_apply($tuPlate, (string)$tuTruck['driver'], $tuType, $tuUntil, (string)($_POST['reason'] ?? ''), $tuUser);
+                                sec_audit($tuType === 'BANNED' ? 'TRUCK_BANNED' : 'TRUCK_SUSPENDED', 'SUCCESS', $tuUid, ['target_type' => 'truck', 'target_id' => $tuPlate]);
+                                lt_flash($tuType === 'BANNED'
+                                    ? 'NOV issued: truck ' . $tuPlate . ' is now BANNED. It can be reactivated at any time.'
+                                    : 'NOV issued: truck ' . $tuPlate . ' is SUSPENDED until ' . date('M j, Y', strtotime($tuUntil)) . '.');
+                            } else {
+                                if (lt_sanction_lift($tuPlate, $tuUser)) { sec_audit('TRUCK_REACTIVATED', 'SUCCESS', $tuUid, ['target_type' => 'truck', 'target_id' => $tuPlate]); lt_flash('Truck ' . $tuPlate . ' was reactivated.'); }
+                                else { lt_flash('Truck ' . $tuPlate . ' has no active suspension or ban.', 'err'); }
+                            }
+                        } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('[PA FUEL top up / NOV] ' . $e->getMessage()); lt_flash('Could not save. Please try again or contact the administrator.', 'err'); }
+                        lt_redirect($tuBack);
+                    }
+
                     if ($a === 'truck_save' || $a === 'truck_delete') {
-                        if (!lt_can_manage()) { lt_flash('You are not authorized to manage trucks.', 'err'); lt_redirect('tab=trucks'); }
+                        /* Administrators manage trucks (add / edit / delete). Operators may only ADD a new truck. */
+                        $tkIsNew = $a === 'truck_save' && (string)($_POST['orig'] ?? '') === '';
+                        if (!(lt_can_manage() || ($tkIsNew && app_is_operator()))) { lt_flash('You are not authorized to manage trucks.', 'err'); lt_redirect('tab=trucks'); }
                     }
                     /* ===== DELETE LOADING TICKET ========================================= */
                     if ($a === 'ticket_delete') {
@@ -649,10 +702,11 @@ class LoadingTicketController extends LegacyController
 
                 /* ===== Dashboard-integrated pages ===================================== */
                 $tab = (string)($_GET['tab'] ?? 'pending');
-                if (!in_array($tab, ['pending', 'create', 'history', 'trucks'], true)) { $tab = 'pending'; }
+                if (!in_array($tab, ['pending', 'create', 'history', 'trucks', 'topup', 'tuhistory'], true)) { $tab = 'pending'; }
                 $flash = $_SESSION['lt_flash'] ?? null; unset($_SESSION['lt_flash']);
                 $self = basename(pf_self());
                 $canManage = lt_can_manage();
+                $canAddTruck = lt_can_manage() || app_is_operator();
                 $csrf = lt_csrf();
 
     
