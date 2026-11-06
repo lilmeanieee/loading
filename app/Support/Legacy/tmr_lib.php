@@ -12,8 +12,8 @@ function tmr_ensure(): void {
     static $done = false;
     if ($done) { return; }
     $db = pafuel_db();
-    $db->exec("CREATE TABLE IF NOT EXISTS tmr_tank (no INT NOT NULL PRIMARY KEY, meta MEDIUMTEXT NOT NULL, cal MEDIUMTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-    $db->exec("CREATE TABLE IF NOT EXISTS tmr_event (
+    $db->exec("CREATE TABLE IF NOT EXISTS tmr_old_tank (no INT NOT NULL PRIMARY KEY, meta MEDIUMTEXT NOT NULL, cal MEDIUMTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $db->exec("CREATE TABLE IF NOT EXISTS tmr_old_event (
         n BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
         id VARCHAR(40) NOT NULL,
         tank INT NOT NULL,
@@ -24,13 +24,13 @@ function tmr_ensure(): void {
         data MEDIUMTEXT NOT NULL,
         created_by VARCHAR(80) NOT NULL DEFAULT '',
         created_at DATETIME NOT NULL,
-        UNIQUE KEY uq_tmr_event_id (id),
-        KEY ix_tmr_event_tank (tank, ev_date),
-        KEY ix_tmr_event_ticket (ticket_no)
+        UNIQUE KEY uq_tmr_old_event_id (id),
+        KEY ix_tmr_old_event_tank (tank, ev_date),
+        KEY ix_tmr_old_event_ticket (ticket_no)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-    $db->exec("CREATE TABLE IF NOT EXISTS tmr_note (k VARCHAR(80) NOT NULL PRIMARY KEY, v TEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $db->exec("CREATE TABLE IF NOT EXISTS tmr_old_note (k VARCHAR(80) NOT NULL PRIMARY KEY, v TEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
     $done = true;
-    if ((int)$db->query("SELECT COUNT(*) FROM tmr_tank")->fetchColumn() === 0) { tmr_seed(); }
+    if ((int)$db->query("SELECT COUNT(*) FROM tmr_old_tank")->fetchColumn() === 0) { tmr_seed(); }
 }
 
 /* Fill an empty TMR with the tank list, calibration tables and the October 2026 TMR entries. Runs once. */
@@ -42,12 +42,12 @@ function tmr_seed(): void {
     $db = pafuel_db();
     $db->beginTransaction();
     try {
-        $st = $db->prepare("INSERT IGNORE INTO tmr_tank (no, meta, cal) VALUES (?,?,?)");
+        $st = $db->prepare("INSERT IGNORE INTO tmr_old_tank (no, meta, cal) VALUES (?,?,?)");
         foreach ($seed['tanks'] as $t) {
             $no = (int)$t['no'];
             $st->execute([$no, json_encode($t, JSON_UNESCAPED_UNICODE), json_encode($seed['cal'][(string)$no] ?? [])]);
         }
-        $se = $db->prepare("INSERT IGNORE INTO tmr_event (id, tank, ev_date, ev_type, ticket_no, voided, data, created_by, created_at) VALUES (?,?,?,?,NULL,0,?,'import',NOW())");
+        $se = $db->prepare("INSERT IGNORE INTO tmr_old_event (id, tank, ev_date, ev_type, ticket_no, voided, data, created_by, created_at) VALUES (?,?,?,?,NULL,0,?,'import',NOW())");
         foreach ($seed['events'] as $e) {
             $se->execute([(string)$e['id'], (int)$e['tank'], (string)$e['date'], (string)$e['type'], json_encode($e, JSON_UNESCAPED_UNICODE)]);
         }
@@ -74,7 +74,7 @@ function tmr_boot(): array {
     tmr_ensure();
     $db = pafuel_db();
     $tanks = []; $cal = [];
-    foreach ($db->query("SELECT no, meta, cal FROM tmr_tank ORDER BY no") as $r) {
+    foreach ($db->query("SELECT no, meta, cal FROM tmr_old_tank ORDER BY no") as $r) {
         $tanks[] = json_decode($r['meta'], true);
         $cal[(string)(int)$r['no']] = json_decode($r['cal'], true);
     }
@@ -90,14 +90,14 @@ function tmr_boot(): array {
     }
     unset($t);
     $events = []; $max = '';
-    foreach ($db->query("SELECT data, ev_date FROM tmr_event WHERE voided=0 ORDER BY n") as $r) {
+    foreach ($db->query("SELECT data, ev_date FROM tmr_old_event WHERE voided=0 ORDER BY n") as $r) {
         $e = json_decode($r['data'], true);
         if (!is_array($e)) { continue; }
         $events[] = $e;
         if ($e['type'] === 'sounding' && $r['ev_date'] > $max) { $max = $r['ev_date']; }
     }
     $notes = [];
-    foreach ($db->query("SELECT k, v FROM tmr_note") as $r) { $notes[$r['k']] = $r['v']; }
+    foreach ($db->query("SELECT k, v FROM tmr_old_note") as $r) { $notes[$r['k']] = $r['v']; }
     $today = date('Y-m-d');
     $report = $max !== '' ? $max : $today;
     $months = ['JANUARY','FEBRUARY','MARCH','APRIL','MAY','JUNE','JULY','AUGUST','SEPTEMBER','OCTOBER','NOVEMBER','DECEMBER'];
@@ -142,7 +142,7 @@ function tmr_clean_event(array $e, array $tankNos): array {
 function tmr_add_entries(array $list, string $user): array {
     tmr_ensure();
     $db = pafuel_db();
-    $tankNos = array_map('intval', $db->query("SELECT no FROM tmr_tank")->fetchAll(PDO::FETCH_COLUMN));
+    $tankNos = array_map('intval', $db->query("SELECT no FROM tmr_old_tank")->fetchAll(PDO::FETCH_COLUMN));
     $clean = [];
     foreach ($list as $e) {
         if (!is_array($e)) { return ['ok' => false, 'error' => 'Bad entry.']; }
@@ -153,7 +153,7 @@ function tmr_add_entries(array $list, string $user): array {
     if (!$clean || count($clean) > 4) { return ['ok' => false, 'error' => 'Nothing to save.']; }
     $db->beginTransaction();
     try {
-        $st = $db->prepare("INSERT INTO tmr_event (id, tank, ev_date, ev_type, ticket_no, voided, data, created_by, created_at) VALUES (?,?,?,?,NULL,0,?,?,NOW())");
+        $st = $db->prepare("INSERT INTO tmr_old_event (id, tank, ev_date, ev_type, ticket_no, voided, data, created_by, created_at) VALUES (?,?,?,?,NULL,0,?,?,NOW())");
         foreach ($clean as $c) { $st->execute([$c['id'], $c['tank'], $c['date'], $c['type'], json_encode($c, JSON_UNESCAPED_UNICODE), $user]); }
         $db->commit();
     } catch (Throwable $e) {
@@ -167,61 +167,21 @@ function tmr_add_entries(array $list, string $user): array {
 function tmr_set_note(string $k, string $v): void {
     tmr_ensure();
     if (!preg_match('/^[A-Za-z0-9:_.-]{1,80}$/', $k)) { throw new InvalidArgumentException('Bad note key.'); }
-    pafuel_db()->prepare("INSERT INTO tmr_note (k, v) VALUES (?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)")->execute([$k, mb_substr($v, 0, 500)]);
+    pafuel_db()->prepare("INSERT INTO tmr_old_note (k, v) VALUES (?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)")->execute([$k, mb_substr($v, 0, 500)]);
 }
 
 /* ---------------------------------------------------------------------------------------------
-   LOADING TICKET CONNECTION
-   Called after a ticket's tank deduction was applied: one SALES row per tank that gave fuel.
-   $deduct = tank key => litres (the same array given to tks_apply_locked), $tk = the saved ticket.
-   Never throws: a TMR problem must not stop a loading ticket.
+   LOADING TICKET CONNECTION (Step 7a)
+   loading_ticket.php / LoadingTicketController.php still call these two names right after the planner deducts (or gives back) the tanks.
+   They now hand over to tmr_core.php, which writes the NEW TMR tables. Never throw: a TMR problem must not stop a loading ticket.
    --------------------------------------------------------------------------------------------- */
 function tmr_record_ticket(int $ticketNo, array $deduct, array $tk): void {
-    try {
-        tmr_ensure();
-        require_once __DIR__ . '/tank_store.php';
-        $db = pafuel_db();
-        $tanks = tks_tanks();
-        $st = $db->prepare("SELECT id FROM tmr_event WHERE ticket_no=? LIMIT 1");
-        $st->execute([$ticketNo]);
-        if ($st->fetch()) { return; }                                   /* already written for this ticket */
-        $hasProduct = false;
-        foreach ($deduct as $k => $q) { if ((int)$q > 0 && isset($tanks[$k]) && $tanks[$k]['kind'] !== 'source') { $hasProduct = true; } }
-        $known = array_map('intval', $db->query("SELECT no FROM tmr_tank")->fetchAll(PDO::FETCH_COLUMN));
-        $ins = $db->prepare("INSERT INTO tmr_event (id, tank, ev_date, ev_type, ticket_no, voided, data, created_by, created_at) VALUES (?,?,?,'sale',?,0,?,?,NOW())");
-        $i = 0;
-        foreach ($deduct as $k => $q) {
-            $q = (int)$q;
-            if ($q <= 0 || !isset($tanks[$k])) { continue; }
-            $no = (int)$tanks[$k]['tank'];
-            if (!in_array($no, $known, true)) { continue; }
-            /* density / temperature / VCF: the tank's latest reading (provisional until the loading temperature is on the ticket) */
-            $dens = null; $temp = null; $vcf = null;
-            $rs = $db->prepare("SELECT data FROM tmr_event WHERE tank=? AND voided=0 ORDER BY ev_date DESC, n DESC LIMIT 60");
-            $rs->execute([$no]);
-            foreach ($rs as $r) {
-                $d = json_decode($r['data'], true);
-                if (is_array($d) && isset($d['temp'], $d['density'])) { $dens = (float)$d['density']; $temp = (float)$d['temp']; $vcf = isset($d['vcf']) ? (float)$d['vcf'] : tmr_vcf($dens, $temp); break; }
-            }
-            $role = $tanks[$k]['kind'] === 'source' ? ($hasProduct ? 'blend' : 'direct') : 'product';
-            $ev = ['id' => 'tk' . $ticketNo . '-' . (++$i), 'type' => 'sale', 'source' => 'ticket', 'ticket' => $ticketNo, 'tank' => $no,
-                   'date' => date('Y-m-d'), 'time' => date('H:i'), 'volume' => $q, 'label' => 'SALES', 'role' => $role,
-                   'plate' => (string)($tk['plate'] ?? ''), 'driver' => (string)($tk['driver'] ?? ''), 'customer' => (string)($tk['customer'] ?? ''),
-                   'authority' => (string)($tk['authority'] ?? ''), 'provisional' => true];
-            if ($dens !== null) { $ev['density'] = $dens; $ev['temp'] = $temp; $ev['vcf'] = $vcf; }
-            $ins->execute([$ev['id'], $no, $ev['date'], $ticketNo, json_encode($ev, JSON_UNESCAPED_UNICODE), (string)($_SESSION['user_id'] ?? '')]);
-        }
-    } catch (Throwable $e) {
-        error_log('PA FUEL TMR ticket record #' . $ticketNo . ': ' . $e->getMessage());
-    }
+    require_once __DIR__ . '/tmr_core.php';
+    tmr2_record_ticket($ticketNo, $deduct, $tk);
 }
 
-/* A deleted loading ticket puts its tank litres back, so its TMR sales rows are taken out of the book. */
+/* A deleted loading ticket puts its tank litres back, so its TMR sales leave the book. */
 function tmr_void_ticket(int $ticketNo): void {
-    try {
-        tmr_ensure();
-        pafuel_db()->prepare("UPDATE tmr_event SET voided=1 WHERE ticket_no=?")->execute([$ticketNo]);
-    } catch (Throwable $e) {
-        error_log('PA FUEL TMR ticket void #' . $ticketNo . ': ' . $e->getMessage());
-    }
+    require_once __DIR__ . '/tmr_core.php';
+    tmr2_void_ticket($ticketNo);
 }

@@ -550,12 +550,18 @@ function tks_set(string $k, $safe, $cur, ?array $blend = null, $unp = null): str
         list($cfg, $e) = tks_cfg_validate($k, $blend['prod'] ?? '', $blend['src'] ?? '', $blend['sources'] ?? [], $saved);
         if ($e !== '') { return $e; }
     }
-    tks_locked(function () use ($k, $s, $c, $cfg, $u) {
-        $d = tks_load(); $d['tanks'][$k]['safe'] = $s; $d['tanks'][$k]['current'] = $c;
+    $oldCur = null;
+    tks_locked(function () use ($k, $s, $c, $cfg, $u, &$oldCur) {
+        $d = tks_load(); $oldCur = (int)$d['tanks'][$k]['current'];
+        $d['tanks'][$k]['safe'] = $s; $d['tanks'][$k]['current'] = $c;
         if ($u !== null) { $d['tanks'][$k]['unp'] = $u; }
         if ($cfg !== null) { $d['cfg'][$k] = $cfg; }
         tks_write($d);
     });
+    if ($oldCur !== null && $oldCur !== $c) {            /* TMR: a changed Current Volume is logged there as a PLANNER ADJUSTMENT (never blocks the save) */
+        try { require_once __DIR__ . '/tmr_core.php'; tmr2_planner_adjust($k, $oldCur, $c); }
+        catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('PA FUEL TMR planner sync: ' . $e->getMessage()); }
+    }
     return '';
 }
 
