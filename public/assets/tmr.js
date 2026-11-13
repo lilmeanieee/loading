@@ -339,10 +339,10 @@
     m.remove(); document.body.style.overflow = '';
     if (!quiet && /^#tmr-(ops-|tanks-|sounding|receipt)/.test(location.hash)) location.hash = '#tmr-tanks';
   }
-  function formShell(title, intro, body) {
+  function formShell(title, intro, body, cls = '') {
     closeModal(true);
     const m = document.createElement('div'); m.id = 'modal'; m.className = 'modal-bg';
-    m.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-h"><h2>${esc(title)}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div><p class="muted">${intro}</p><form novalidate>${body}</form></div>`;
+    m.innerHTML = `<div class="modal ${cls}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-h"><h2>${esc(title)}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>${intro ? `<p class="muted">${intro}</p>` : ''}<form novalidate>${body}</form></div>`;
     $('#tmr').appendChild(m); document.body.style.overflow = 'hidden';
     m.addEventListener('mousedown', (e) => { if (e.target === m) closeModal(); });
     $$('[data-close]', m).forEach((b) => (b.onclick = () => closeModal()));
@@ -453,28 +453,69 @@
   }
 
   function receipt(preTank) {
-    const form = formShell('Tank movement', 'Vessel receipt or tank to tank transfer. Dispatches (sales) are not typed here: loading tickets write them automatically.', `
-    <div class="tabs"><label><input type="radio" name="kind" value="receipt" checked> Vessel (ship)</label><label><input type="radio" name="kind" value="transfer"> Tank to tank</label></div>
-    <div class="row">${field('<span id="l1">Tank</span>', `<select id="r-tank" name="tank">${tankOptions(preTank || DATA.tanks[0].no)}</select>`)}
-      <span id="toWrap" hidden>${field('To tank', '<select id="r-to" name="to"></select>')}</span>
-      ${field('Date', `<input id="r-date" type="date" name="date" value="${meta.today}">`)}${field('Time', `<input id="r-time" type="time" name="time" value="${nowHM()}">`)}</div>
-    <div class="row" id="rcvFields">${field('Vessel', `<input id="r-vessel" name="vessel">`)}${field('Voyage no.', `<input id="r-voy" name="voyage">`)}</div>
-    <div class="row" id="qtyFields">${field('Qty before discharge (L)', `<input id="r-qb" name="qtyBefore" type="number" step="1" min="0">`)}${field('Qty remaining on board (L)', `<input id="r-qr" name="qtyRemain" type="number" step="1" min="0">`)}
-      ${field('Qty discharge (L)', `<input id="r-qd" name="qtyDischarge" type="number" readonly tabindex="-1">`, 'Qty before discharge − Qty remaining on board')}</div>
-    <div class="row" id="trFields" hidden>
-      ${field('<span id="l-o1">From tank: opening volume (L)</span>', `<input id="r-o1" name="open1" type="number" step="1" min="0">`, '<span id="h-o1"></span>')}${field('From tank: closing volume (L)', `<input id="r-c1" name="close1" type="number" readonly tabindex="-1">`, 'Opening − volume transferred')}
-      ${field('To tank: opening volume (L)', `<input id="r-o2" name="open2" type="number" step="1" min="0">`, '<span id="h-o2"></span>')}${field('To tank: closing volume (L)', `<input id="r-c2" name="close2" type="number" readonly tabindex="-1">`, 'Opening + volume transferred')}</div>
-    <div class="row">${field('Volume (L)', `<input id="r-vol" name="volume" type="number" step="1" min="1" required>`)}${field('Temperature (°C)', `<input id="r-temp" name="temp" type="number" step="0.1" required>`)}
-      ${field('Density @15°C', `<input id="r-dens" name="density" type="number" step="0.0001" required>`, '<span id="r-dhint"></span>')}${vcfBox()}</div>
-    <div class="preview" id="pv"></div><div id="err" class="err" role="alert"></div>
-    <div class="actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-close>Cancel</button></div>`);
+    const svg = (p) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+    const ICON = {
+      ship: svg('<path d="M12 3v7"/><path d="M8 7h8"/><path d="M3 14l2 6h14l2-6-9-3z"/>'),
+      swap: svg('<path d="M3 12h13"/><path d="m12 6 6 6-6 6"/><path d="M21 4v16"/>'),
+      eye: svg('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>')
+    };
+    const fld = (label, input, hint = '', cls = '') => `<label class="${cls}">${label}${input}${hint ? `<small class="hint">${hint}</small>` : ''}</label>`;
+    const unit = (input, u) => `<span class="unit">${input}<i>${u}</i></span>`;
+    const EMPTY_PV = `<div class="tm-pv-empty"><span class="tm-pv-ico">${ICON.eye}</span><p><small>PREVIEW</small><span>Fill in the volume and temperature to see the standard volume.</span></p></div>`;
+    const form = formShell('Tank movement', '', `
+    <div class="tm-seg" role="radiogroup" aria-label="Movement type">
+      <label><input type="radio" name="kind" value="receipt" checked>${ICON.ship}<span>Vessel (ship)</span></label>
+      <label><input type="radio" name="kind" value="transfer">${ICON.swap}<span>Tank to tank</span></label></div>
+
+    <section class="tm-sec"><h3 id="h-route">Receiving tank and time</h3>
+      <div class="tm-route" id="routeGrid" data-k="receipt">
+        ${fld('<span id="l1">Tank</span>', `<select id="r-tank" name="tank">${tankOptions(preTank || DATA.tanks[0].no)}</select>`, '', 'tm-tank')}
+        <span class="tm-arrow" id="toArrow" hidden>→</span>
+        <span id="toWrap" hidden>${fld('To tank', '<select id="r-to" name="to"></select>')}</span>
+        ${fld('Date', `<input id="r-date" type="date" name="date" value="${meta.today}">`)}
+        ${fld('Time', `<input id="r-time" type="time" name="time" value="${nowHM()}">`, '', 'tm-time')}</div></section>
+
+    <section class="tm-sec" id="rcvFields"><h3>Vessel details</h3>
+      <div class="tm-row tm-c2">${fld('Vessel', '<input id="r-vessel" name="vessel" autocomplete="off">')}${fld('Voyage no.', '<input id="r-voy" name="voyage" autocomplete="off">')}</div></section>
+
+    <section class="tm-sec" id="qtyFields"><h3>Discharge</h3>
+      <div class="tm-row tm-c3">${fld('Qty before discharge (L)', '<input id="r-qb" name="qtyBefore" type="number" step="1" min="0" placeholder="0">')}${fld('Qty remaining on board (L)', '<input id="r-qr" name="qtyRemain" type="number" step="1" min="0" placeholder="0">')}
+        ${fld('Qty discharge (L)', '<input id="r-qd" name="qtyDischarge" type="number" readonly tabindex="-1" placeholder="0">')}</div></section>
+
+    <section class="tm-sec"><h3>Quantity and conditions</h3>
+      <div class="tm-row">${fld('<span id="l-vol">Volume received</span>', unit('<input id="r-vol" class="big" name="volume" type="number" step="1" min="1" placeholder="0" required>', 'L'))}</div>
+      <div class="tm-row tm-c3">${fld('Temperature', unit('<input id="r-temp" name="temp" type="number" step="0.1" required>', '°C'))}${fld('Density @15°C', '<input id="r-dens" name="density" type="number" step="0.0001" required>', '<span id="r-dhint"></span>')}${vcfBox()}</div></section>
+
+    <section class="tm-sec" id="trFields" hidden><h3>Tank readings</h3>
+      <div class="tm-cards">
+        <div class="tm-card"><div class="tm-ch"><b class="tm-tag from">FROM</b><span id="c-from"></span></div><small class="tm-book" id="h-o1"></small>
+          <div class="tm-row tm-c2">${fld('Opening (L)', '<input id="r-o1" name="open1" type="number" step="1" min="0" placeholder="0">')}${fld('Closing (L)', '<input id="r-c1" name="close1" type="number" readonly tabindex="-1" placeholder="0">')}</div></div>
+        <div class="tm-card"><div class="tm-ch"><b class="tm-tag to">TO</b><span id="c-to"></span></div><small class="tm-book" id="h-o2"></small>
+          <div class="tm-row tm-c2">${fld('Opening (L)', '<input id="r-o2" name="open2" type="number" step="1" min="0" placeholder="0">')}${fld('Closing (L)', '<input id="r-c2" name="close2" type="number" readonly tabindex="-1" placeholder="0">')}</div></div></div></section>
+
+    <div class="preview tm-pv" id="pv"></div><div id="err" class="err tm-err" role="alert"></div>
+    <div class="tm-foot"><span class="tm-status" id="tm-status"></span>
+      <span class="tm-btns"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit">Save movement</button></span></div>`, 'tm');
     const kind = () => form.elements.kind.value, vf = vcfWire(form, () => update());
     const manual = {};                                  /* fields the user typed in themselves (they are no longer filled in automatically) */
     const setIf = (name, v) => { if (!manual[name] && document.activeElement !== form.elements[name]) form.elements[name].value = v === '' || v == null ? '' : Math.round(v); };
+    const tankLabel = (n) => { const t = store.tank(n); return t ? `Tank ${t.no} · ${t.product}` : '—'; };
+    const FIELDS = ['tank', 'to', 'date', 'time', 'vessel', 'qtyBefore', 'qtyRemain', 'volume', 'temp', 'density', 'vcf', 'open1', 'open2'];
+    /** Red border + message under each field that needs attention. */
+    const showFe = (fe) => FIELDS.forEach((n) => {
+      const el = form.elements[n], lb = el && el.closest('label'); if (!lb) return;
+      let s = $('.fe', lb); const msg = fe[n] || '';
+      if (msg && !s) { s = document.createElement('small'); s.className = 'fe'; s.setAttribute('role', 'alert'); lb.appendChild(s); }
+      if (s) { s.textContent = msg; s.hidden = !msg; }
+      lb.classList.toggle('bad', !!msg);
+    });
     const layout = () => {
       const k = kind(), from = store.tank(val(form, 'tank'));
-      $('#toWrap').hidden = k !== 'transfer'; $('#rcvFields').hidden = k !== 'receipt'; $('#qtyFields').hidden = k !== 'receipt'; $('#trFields').hidden = k !== 'transfer';
+      $('#toWrap').hidden = $('#toArrow').hidden = k !== 'transfer'; $('#rcvFields').hidden = k !== 'receipt'; $('#qtyFields').hidden = k !== 'receipt'; $('#trFields').hidden = k !== 'transfer';
+      $('#routeGrid').dataset.k = k;
+      $('#h-route').textContent = k === 'transfer' ? 'Route and time' : 'Receiving tank and time';
       $('#l1').textContent = k === 'transfer' ? 'From tank' : 'Tank';
+      $('#l-vol').textContent = k === 'transfer' ? 'Volume transferred' : 'Volume received';
       if (k === 'transfer') form.elements.to.innerHTML = tankOptions(null, (t) => t.product === from.product && t.no !== from.no) || '<option value="">No other tank with this product</option>';
       manual.open1 = manual.open2 = false;
       const ld = lastOf(from.no, 'density'), lt = lastOf(from.no, 'temp');
@@ -493,28 +534,29 @@
       return [{ id: store.uid(), type: 'transfer_out', tank: a, pair: b, ...base, label }, { id: store.uid(), type: 'transfer_in', tank: b, pair: a, ...base, label }];
     };
     function update() {
-      const ds = drafts(), d = ds[0], err = []; let pv = '';
+      const ds = drafts(), d = ds[0], err = [], fe = {}; let pv = '';
+      const had = () => err.length || Object.keys(fe).length;
       if (kind() === 'receipt') {                       /* ship side: discharge = before − remaining, and it fills the volume until the user types a different one */
         const qb = num(val(form, 'qtyBefore')), qr = num(val(form, 'qtyRemain')), ok = Number.isFinite(qb) && Number.isFinite(qr);
         form.elements.qtyDischarge.value = ok ? qb - qr : '';
         if (ok && !manual.volume && document.activeElement !== form.elements.volume) { form.elements.volume.value = qb - qr > 0 ? qb - qr : ''; d.volume = num(val(form, 'volume')); }
-        if (ok && qr > qb) err.push('Qty remaining on board cannot be more than Qty before discharge.');
-        if (!Number.isFinite(qb) || qb <= 0) err.push('Enter the Qty before discharge.');
-        if (!Number.isFinite(qr) || qr < 0) err.push('Enter the Qty remaining on board.');
+        if (!Number.isFinite(qb) || qb <= 0) fe.qtyBefore = 'Enter the Qty before discharge.';
+        if (!Number.isFinite(qr) || qr < 0) fe.qtyRemain = 'Enter the Qty remaining on board.';
+        if (ok && qr > qb) fe.qtyRemain = fe.qtyRemain || 'Qty remaining on board cannot be more than Qty before discharge.';
       }
-      if (!d.date) err.push('Pick a date.');
-      if (!Number.isFinite(d.volume) || d.volume <= 0) err.push('Enter the volume.');
-      if (!Number.isFinite(d.temp)) err.push('Enter the temperature.');
-      if (!Number.isFinite(d.density) || d.density < 0.5 || d.density > 1.1) err.push('Density should be between 0.500 and 1.100.');
-      if (!Number.isFinite(d.vcf) || d.vcf < 0.9 || d.vcf > 1.1) err.push('VCF should be between 0.9000 and 1.1000.');
-      if (kind() === 'transfer' && !ds[1].tank) err.push('Pick a destination tank.');
-      if (!err.length || Number.isFinite(d.volume)) {
+      if (!d.date) fe.date = 'Pick a date.';
+      if (!Number.isFinite(d.volume) || d.volume <= 0) fe.volume = 'Enter the volume.';
+      if (!Number.isFinite(d.temp)) fe.temp = 'Enter the temperature.';
+      if (!Number.isFinite(d.density) || d.density < 0.5 || d.density > 1.1) fe.density = 'Density should be between 0.500 and 1.100.';
+      if (!Number.isFinite(d.vcf) || d.vcf < 0.9 || d.vcf > 1.1) fe.vcf = 'VCF should be between 0.9000 and 1.1000.';
+      if (kind() === 'transfer' && !ds[1].tank) fe.to = 'Pick a destination tank.';
+      if (!had() || Number.isFinite(d.volume)) {
         const evs = [...store.events(), ...ds], books = [];
         for (const x of ds) {
           const t = store.tank(x.tank); if (!t) continue;
           const L = buildLedger(t, evs), row = L.rows.find((r) => r.ev === x); if (!row) continue;
           books.push(x.type === 'transfer_out' ? row.adjusted.air + (x.volume || 0) : x.type === 'transfer_in' ? row.adjusted.air - (x.volume || 0) : null);
-          if (err.length) continue;
+          if (had()) continue;
           if (L.rows.some((r) => r.adjusted.air < 0)) err.push(`Not enough fuel in Tank ${t.no}.`);
           if (L.rows.some((r) => r.adjusted.air > t.capacity)) err.push(`Tank ${t.no} cannot hold that much. It would reach ${fmt0(L.rows.reduce((m, r) => Math.max(m, r.adjusted.air), 0))} L and its capacity is ${fmt0(t.capacity)} L.`);
           if (t.safeFill && row.adjusted.air > t.safeFill && row.adjusted.air <= t.capacity) pv += `<div style="grid-column:1/-1" class="err">Tank ${t.no} would go above its safe fill volume (${fmt0(t.safeFill)} L, 95%).</div>`;
@@ -525,13 +567,18 @@
           $('#h-o1').textContent = books[0] != null ? `Book balance: ${fmt0(books[0])} L` : ''; $('#h-o2').textContent = books[1] != null ? `Book balance: ${fmt0(books[1])} L` : '';
           const o1 = num(val(form, 'open1')), o2 = num(val(form, 'open2')), v = d.volume;
           form.elements.close1.value = Number.isFinite(o1) && Number.isFinite(v) ? Math.round(o1 - v) : ''; form.elements.close2.value = Number.isFinite(o2) && Number.isFinite(v) ? Math.round(o2 + v) : '';
-          if (Number.isFinite(o1) && Number.isFinite(v) && o1 - v < 0) err.push('From tank opening volume is less than the volume transferred.');
+          if (Number.isFinite(o1) && Number.isFinite(v) && o1 - v < 0) fe.open1 = 'Opening is less than the volume transferred.';
           ds[0].openVol = o1; ds[0].closeVol = o1 - v; ds[1].openVol = o2; ds[1].closeVol = o2 + v;
         }
       }
+      if (kind() === 'transfer') { $('#c-from').textContent = tankLabel(ds[0].tank); $('#c-to').textContent = ds[1].tank ? tankLabel(ds[1].tank) : '—'; }
+      showFe(fe);
       $('#err').innerHTML = err.map(esc).join('<br>');
-      $('#pv').innerHTML = pv || '<div><span>Preview</span><b class="muted">fill in the volume and temperature</b></div>';
-      return err.length ? null : ds;
+      $('#pv').innerHTML = pv || EMPTY_PV;
+      const n = Object.keys(fe).length, bad = n || err.length, st = $('#tm-status');
+      st.className = 'tm-status ' + (bad ? 'bad' : 'ok');
+      st.innerHTML = `<i>${bad ? '!' : '✓'}</i>` + (n ? `${n} field${n > 1 ? 's' : ''} need${n > 1 ? '' : 's'} your attention` : err.length ? 'Fix the issue above to save' : 'Ready to save');
+      return bad ? null : ds;
     }
     form.oninput = (e) => { const n = e.target && e.target.name; if (n === 'volume' || n === 'open1' || n === 'open2') manual[n] = e.target.value !== ''; vf.input(e); update(); };
     form.elements.tank.onchange = () => { layout(); update(); };
