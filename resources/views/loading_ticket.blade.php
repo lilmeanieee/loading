@@ -529,6 +529,8 @@ window.addEventListener('load', function () {
 
 @elseif ($plateQ !== '' && count($plateMatches) > 1 && $driverQ === '')
 
+    {!! lt_block_alert_plate($plateMatches) !!}
+
     <h3>SELECT DRIVER</h3>
 
     <p>
@@ -555,7 +557,7 @@ window.addEventListener('load', function () {
 
             @foreach ($plateMatches as $match)
 
-                <option value="{{ $match['driver'] }}">
+                <option value="{{ $match['driver'] }}"{!! $match['status'] !== 'ACTIVE' ? ' disabled' : '' !!}>
                     {{ $match['driver'] }}
                     {!! $match['status'] !== 'ACTIVE' ? ' - ' . h($match['status']) : '' !!}
                 </option>
@@ -573,22 +575,14 @@ window.addEventListener('load', function () {
 @elseif ($plateQ !== '' && count($plateMatches) === 1 && $driverQ === '')<?php $truck = $plateMatches[0];
 
     if ($truck['status'] !== 'ACTIVE') {
-        echo '<div class="lt-msg err">Truck ' .
-             h($plateQ) .
-             ' / ' .
-             h($truck['driver']) .
-             ' ' . h(lt_block_reason($truck)) . '</div>';
+        echo lt_block_alert($truck);
 
         $truck = null;
     } ?>
 
 @elseif ($truck && $truck['status'] !== 'ACTIVE')
 
-    <div class="lt-msg err">
-        Truck {{ $plateQ }} /
-        {{ $truck['driver'] }}
-        {{ lt_block_reason($truck) }}
-    </div>
+    {!! lt_block_alert($truck) !!}
 
     <?php $truck = null; ?>
 
@@ -1511,12 +1505,12 @@ suggestCompartmentSealEnd(true);
       <tr><td><b>#{{ $cnt }}</b></td><td><b>{{ $tr['plate'] }}</b></td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{{ $tr['driver'] }}</td>
        <td class="num tu-vol tu-nums">{{ number_format(array_sum(lt_active($tr))) }} L</td><td class="num tu-nums {!! $tuV ? 'tu-vol' : 'tu-zero' !!}">{{ ($tuV ? '+' : '') . number_format($tuV) }} L</td><td>{!! $tuPill($tr) !!}</td>
        <td><div class="tu-actions">@if ($tuOk)<a class="tu-btn" href="{{ $self }}?tab=topup&show={!! urlencode($tr['key']) !!}">Top Up</a>@else<button type="button" class="tu-btn" disabled title="Truck is {{ strtolower($tr['status']) }}">Top Up</button>@endif
-        @if ($canManage)@if ($tuOk)<button type="button" class="tu-btn danger tu-act" data-act="nov" data-key="{{ $tr['key'] }}" data-plate="{{ $tr['plate'] }}" data-driver="{{ $tr['driver'] }}" data-hauler="{{ $tr['hauler'] }}" title="Notice of Violation">NOV</button>@elseif (in_array($tr['status'], ['SUSPENDED', 'BANNED'], true))<button type="button" class="tu-btn gray tu-act" data-act="react" data-key="{{ $tr['key'] }}" data-plate="{{ $tr['plate'] }}" data-driver="{{ $tr['driver'] }}" data-state="{{ $tr['status'] }}" data-until="{{ !empty($tuSanc['until_date']) ? date('M j, Y', strtotime($tuSanc['until_date'])) : '' }}" data-reason="{{ $tuSanc['reason'] ?? '' }}">Reactivate</button>@endif @endif</div></td></tr>
+        @if ($canNov)@if ($tuOk)<button type="button" class="tu-btn danger tu-act" data-act="nov" data-key="{{ $tr['key'] }}" data-plate="{{ $tr['plate'] }}" data-driver="{{ $tr['driver'] }}" data-hauler="{{ $tr['hauler'] }}" title="Notice of Violation">NOV</button>@elseif (in_array($tr['status'], ['SUSPENDED', 'BANNED'], true))<button type="button" class="tu-btn gray tu-act" data-act="react" data-key="{{ $tr['key'] }}" data-plate="{{ $tr['plate'] }}" data-driver="{{ $tr['driver'] }}" data-state="{{ $tr['status'] }}" data-until="{{ !empty($tuSanc['until_date']) ? date('M j, Y', strtotime($tuSanc['until_date'])) : '' }}" data-reason="{{ $tuSanc['reason'] ?? '' }}">Reactivate</button>@endif @endif</div></td></tr>
      @endforeach
      @if ($cnt === 0)<tr><td colspan="9" class="tu-empty">{{ $tuFiltered ? 'No trucks match these filters.' : 'No trucks yet.' }}</td></tr>@endif
      </tbody></table></div>
      <p class="tu-hint" style="margin-top:10px">Showing {!! (int)$cnt !!} of {!! (int)count($trucks) !!} truck(s)</p>
-     @if ($canManage)
+     @if ($canNov)
      <div class="tu-overlay" id="tuOverlay" hidden><div class="tu-modal" role="dialog" aria-modal="true" aria-labelledby="tuMTitle">
       <form method="post" id="novForm" hidden><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_nov"><input type="hidden" name="truck_key" class="tu-key">
        <h2 id="tuMTitle">Notice of Violation</h2><p class="who" id="novWho"></p>

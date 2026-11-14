@@ -231,7 +231,7 @@ class LoadingTicketController extends LegacyController
                         try {
                             if ($a === 'topup_record') {
                                 if (!(lt_can_manage() || app_is_admin() || app_is_operator())) { lt_flash('You are not authorized to record a top up.', 'err'); lt_redirect($tuBack); }
-                            } elseif (!lt_can_manage()) { lt_flash('Only an Administrator can issue a NOV or reactivate a truck.', 'err'); lt_redirect($tuBack); }
+                            } elseif (!lt_can_nov()) { lt_flash('Only an Administrator or Operator can issue a NOV or reactivate a truck.', 'err'); lt_redirect($tuBack); }
 
                             if ($a === 'topup_record') {
                                 if ($tuTruck['status'] !== 'ACTIVE') { lt_flash('Truck ' . $tuPlate . ' ' . lt_block_reason($tuTruck) . ' Top ups cannot be recorded.', 'err'); lt_redirect($tuBack); }
@@ -241,6 +241,7 @@ class LoadingTicketController extends LegacyController
                                     $cv = trim((string)$cv); if ($cv === '' || preg_match('/^0+$/', $cv)) { continue; }
                                     if (!isset($tuCaps[(int)$cn])) { $tuErr = 'Compartment ' . (int)$cn . ' does not exist on this truck.'; break; }
                                     if (!preg_match('/^\d{1,5}$/', $cv)) { $tuErr = 'Top up for compartment ' . (int)$cn . ' must be a whole number of liters (1 - 99,999).'; break; }
+                                    if ((int)$cv > (int)$tuCaps[(int)$cn]) { $tuErr = 'Top up for compartment ' . (int)$cn . ' cannot be more than its capacity (' . number_format((int)$tuCaps[(int)$cn]) . ' L).'; break; }
                                     $tuRows[(int)$cn] = (int)$cv;
                                 }
                                 if ($tuErr === '' && !$tuRows) { $tuErr = 'Enter the top up liters for at least one compartment.'; }
@@ -550,6 +551,11 @@ class LoadingTicketController extends LegacyController
                             }
                             lt_trucks_save($trucks);
                             lt_truck_docs_gc($before, $trucks);
+                            if ($orig !== '' && !empty($oldRow['plate']) && lt_plate($oldRow['plate']) !== lt_plate($row['plate'])) {
+                                $stillUsed = false;
+                                foreach ($trucks as $t0) { if (lt_plate($t0['plate']) === lt_plate($oldRow['plate'])) { $stillUsed = true; break; } }
+                                if (!$stillUsed) { lt_truck_plate_renamed((string)$oldRow['plate'], (string)$row['plate']); }   /* the NOV and the top up history follow the truck to its new plate */
+                            }
 
                             return null;
                             });
@@ -706,6 +712,7 @@ class LoadingTicketController extends LegacyController
                 $flash = $_SESSION['lt_flash'] ?? null; unset($_SESSION['lt_flash']);
                 $self = basename(pf_self());
                 $canManage = lt_can_manage();
+                $canNov = lt_can_nov();            /* NOV + Reactivate buttons on the Top Up tab */
                 $canAddTruck = lt_can_manage() || app_is_operator();
                 $csrf = lt_csrf();
 
@@ -713,4 +720,4 @@ class LoadingTicketController extends LegacyController
             return $this->page('loading_ticket', get_defined_vars(), 'Loading Ticket', 'ticket');
         });
     }
-}
+}   

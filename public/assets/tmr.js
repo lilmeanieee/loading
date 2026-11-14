@@ -213,7 +213,6 @@
       <div><span>Soundings today</span><b>${done}/${L.length}</b><small><a href="#tmr-tanks">${done < L.length ? 'record the rest' : 'all done'}</a></small></div>
       <div><span>Tanks to check</span><b class="${issues.length ? 'loss' : ''}">${issues.length}</b><small>gain/loss over ±${meta.glLimitPct}% or no reading</small></div>
     </div>
-    ${dayWarn()}
     <h2>Stock by product</h2>
     <div class="mix" role="img" aria-label="Share of stock by product">${order.map((p) => `<i class="p-${p}" style="flex:${Math.max(totals[p].inventory, 1)}"></i>`).join('')}</div>
     <div class="legend">${order.map((p) => `<div class="p-${p}"><span>${productChip(p)}</span><b>${fmt0(totals[p].inventory)} L</b><small class="${glClass(totals[p].gl)}">GL ${fmtSigned(totals[p].gl)} L (${fmtPct(totals[p].glPct)})</small></div>`).join('')}
@@ -354,6 +353,7 @@
   const zoneWarn = (t, mm) => { const z = (t.zones || []).find((z) => mm >= z[0] && mm <= z[1]); return z ? `<div style="grid-column:1/-1" class="err">${fmt0(mm)} mm is inside Tank ${t.no}'s ${z[2]} (${fmt0(z[0])}–${fmt0(z[1])} mm). The certified table does not apply here. Re-check before saving.</div>` : ''; };
   /* ---------- helpers for the forms ---------- */
   const lastOf = (no, key) => { const evs = sortEvents(store.events().filter((e) => e.tank === no)); for (let i = evs.length - 1; i >= 0; i--) if (evs[i][key] != null) return evs[i]; return null; };
+  
   /** Tank list with a search box: type "T5", "mogas" or "ethanol", or open the list with the arrow. */
   function makeCombo(root, initial, onPick) {
     root.classList.add('cb');
@@ -368,6 +368,7 @@
       ul.innerHTML = items.length ? items.map((t, i) => `<li role="option" data-t="${t.no}" aria-selected="${i === hi}"><span class="prod p-${esc(t.product)}">Tank ${t.no}</span><span class="muted">${esc(t.product)}</span><small>${fmt0(t.capacity)} L</small></li>`).join('') : '<li class="none">No tank matches</li>';
       ul.hidden = false; inp.setAttribute('aria-expanded', 'true');
     };
+
     const hide = () => { ul.hidden = true; inp.setAttribute('aria-expanded', 'false'); inp.value = lab(byNo(sel)); };
     const pick = (n) => { sel = n; hide(); onPick(n); };
     const mark = () => $$('li[data-t]', ul).forEach((li, i) => { li.setAttribute('aria-selected', i === hi); if (i === hi) li.scrollIntoView({ block: 'nearest' }); });
@@ -384,12 +385,14 @@
     btn.addEventListener('mousedown', (e) => { e.preventDefault(); if (ul.hidden) inp.focus(); else hide(); });
     ul.addEventListener('mousedown', (e) => { e.preventDefault(); const li = e.target.closest('li[data-t]'); if (li) pick(Number(li.dataset.t)); });
   }
+
   const DUTY = '';
   const nowHM = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   /** VCF box: fills itself from Table 54B while density / temperature change, stays editable. */
   function vcfBox() {
     return `<label>VCF<span class="vrow"><input id="v-vcf" name="vcf" type="number" step="0.0001" required><button type="button" class="linkbtn" id="v-auto" hidden>Reset to auto</button></span><small id="v-note"></small></label>`;
   }
+
   function vcfWire(form, onChange) {
     let manual = false;
     const auto = () => { const d = num(val(form, 'density')), t = num(val(form, 'temp')); return Number.isFinite(d) && Number.isFinite(t) && d > 0.5 && d < 1.1 ? vcf(d, t) : null; };
@@ -419,10 +422,12 @@
       $('#s-dhint').textContent = ld ? `From the ${ld.date} entry. You can change it.` : 'Usual value for this product. You can change it.';
       vf.reset();
     };
+
     const draft = () => ({
       id: store.uid(), type: 'sounding', tank: Number(hidden.value), date: val(form, 'date'), time: val(form, 'time') || nowHM(), mm: num(val(form, 'mm')), temp: num(val(form, 'temp')),
       density: num(val(form, 'density')), vcf: num(val(form, 'vcf')), refMeasured: num(val(form, 'ref')), water: 0, pipeline: 0, onDuty: val(form, 'onDuty').trim().toUpperCase()
     });
+
     function update() {
       const d = draft(), t = store.tank(d.tank), err = [];
       if (!d.date) err.push('Pick a date.');
@@ -446,6 +451,7 @@
       $('#s-save').textContent = bad ? 'Save anyway' : 'Save sounding';
       return d;
     }
+
     makeCombo($('#s-cb'), hidden.value, (n) => { hidden.value = n; setDefaults(); update(); });
     form.oninput = (e) => { vf.input(e); update(); };
     setDefaults(); update();
@@ -482,6 +488,7 @@
       $('#r-dhint').textContent = ld ? `From the ${ld.date} entry. You can change it.` : 'Usual value for this product.';
       vf.reset();
     };
+
     const drafts = () => {
       const base = { date: val(form, 'date'), time: val(form, 'time') || nowHM(), volume: num(val(form, 'volume')), temp: num(val(form, 'temp')), density: num(val(form, 'density')), vcf: num(val(form, 'vcf')) }, a = Number(val(form, 'tank'));
       if (kind() === 'receipt') {
@@ -489,9 +496,11 @@
         if (Number.isFinite(qb)) ev.qtyBefore = qb; if (Number.isFinite(qr)) ev.qtyRemain = qr; if (Number.isFinite(qb) && Number.isFinite(qr)) ev.qtyDischarge = qb - qr;
         return [ev];
       }
+
       const b = Number(val(form, 'to')), label = `TANK TRANSFER ${a} TO ${b}`;
       return [{ id: store.uid(), type: 'transfer_out', tank: a, pair: b, ...base, label }, { id: store.uid(), type: 'transfer_in', tank: b, pair: a, ...base, label }];
     };
+
     function update() {
       const ds = drafts(), d = ds[0], err = []; let pv = '';
       if (kind() === 'receipt') {                       /* ship side: discharge = before − remaining, and it fills the volume until the user types a different one */
@@ -502,6 +511,7 @@
         if (!Number.isFinite(qb) || qb <= 0) err.push('Enter the Qty before discharge.');
         if (!Number.isFinite(qr) || qr < 0) err.push('Enter the Qty remaining on board.');
       }
+
       if (!d.date) err.push('Pick a date.');
       if (!Number.isFinite(d.volume) || d.volume <= 0) err.push('Enter the volume.');
       if (!Number.isFinite(d.temp)) err.push('Enter the temperature.');
@@ -520,6 +530,7 @@
           if (t.safeFill && row.adjusted.air > t.safeFill && row.adjusted.air <= t.capacity) pv += `<div style="grid-column:1/-1" class="err">Tank ${t.no} would go above its safe fill volume (${fmt0(t.safeFill)} L, 95%).</div>`;
           pv += `<div><span>Tank ${t.no} book after (AIR)</span><b>${fmt0(row.adjusted.air)} L</b></div><div><span>Tank ${t.no} volume at 15°C</span><b>${fmt0((row.rec || row.disp).c15)} L</b></div>`;
         }
+
         if (kind() === 'transfer' && ds.length === 2) {   /* opening / closing volume of both tanks (opening starts from the tank's book balance, closing follows from the volume) */
           setIf('open1', books[0]); setIf('open2', books[1]);
           $('#h-o1').textContent = books[0] != null ? `Book balance: ${fmt0(books[0])} L` : ''; $('#h-o2').textContent = books[1] != null ? `Book balance: ${fmt0(books[1])} L` : '';
@@ -529,10 +540,12 @@
           ds[0].openVol = o1; ds[0].closeVol = o1 - v; ds[1].openVol = o2; ds[1].closeVol = o2 + v;
         }
       }
+
       $('#err').innerHTML = err.map(esc).join('<br>');
       $('#pv').innerHTML = pv || '<div><span>Preview</span><b class="muted">fill in the volume and temperature</b></div>';
       return err.length ? null : ds;
     }
+
     form.oninput = (e) => { const n = e.target && e.target.name; if (n === 'volume' || n === 'open1' || n === 'open2') manual[n] = e.target.value !== ''; vf.input(e); update(); };
     form.elements.tank.onchange = () => { layout(); update(); };
     $$('input[name=kind]', form).forEach((r) => (r.onchange = () => { manual.volume = false; layout(); update(); }));
@@ -549,12 +562,6 @@
      ===================================================================== */
   const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
   const RD = () => { const [y, m, d] = meta.reportDate.split('-').map(Number); return { y, m, d, month: MONTHS[m - 1] }; };
-  const dayWarn = () => {
-    const T = productTotals(ledgers());
-    /* one line per product: the same days of supply worked out both ways, so the Head can compare before choosing */
-    const line = (p, name) => { const P = T[p], th = thru(p); if (!P || !th) return ''; return `<br>• ${name}: A = ${fmt0(P.handled)} ÷ ${fmt0(th)} = ${fmt1(P.handled / th)} days &nbsp;|&nbsp; B = ${fmt0(P.inventory)} ÷ ${fmt0(th)} = ${fmt1(P.inventory / th)} days`; };
-    return `<div class="banner warn"><b>Which Day Supply formula should the TMR use?</b><br>A: volume handled ÷ daily thruput (how the Excel TMR works it out now).<br>B: current stock ÷ daily thruput (the usual meaning).${line('DIESEL', 'Diesel')}${line('MOGAS', 'Mogas')}${line('ETHANOL', 'Ethanol')}<br>The daily thruput numbers are typed in by hand (Report → Inventory balance). </div>`;
-  };
   const THRU = { DIESEL: 200000, MOGAS: 230000, ETHANOL: 23000 };
   const thru = (p) => { const v = store.notes()['thru:' + p]; return v !== undefined && v !== '' ? Number(v) : THRU[p] || 0; };
   const C = (v, o = {}) => ({ v, ...o });
@@ -571,6 +578,7 @@
     let tot = { inv: 0, hand: 0, gl: 0, cap: 0, ull: 0 };
     for (const p of order) {
       const o = P[p], th = thru(p);
+      /* Day Supply = volume handled ÷ daily thruput: confirmed by the Head, same as the Excel INVENTORY BALANCE sheet */
       rows.push([B(p, 'txt', { b: 1 }), B(o.inventory, 'n0'), B(o.handled, 'n0'), B(o.gl, 'n0', { gl: 1 }), B(o.glPct / 100, 'pct', { gl: 1 }), B(o.capacity, 'n0'), B(o.ullage, 'n0'),
       B(th || null, 'n0', { input: 'thru', key: p }), B(th ? o.handled / th : null, 'n1')]);
       tot.inv += o.inventory; tot.hand += o.handled; tot.gl += o.gl; tot.cap += o.capacity; tot.ull += o.ullage;
@@ -591,6 +599,7 @@
       B(s.glAfterDeflection, 'n0', { gl: 1 }), B(s.handled15 ? s.glAfterDeflection / s.handled15 : 0, 'pct', { gl: 1 }), B(notes[k.no] || '', 'txt', { input: 'note', key: k.no })]);
       t.pipe += k.lineFill || 0; t.inv += s.inventory; t.hand += s.handled15; t.gl += s.gl15; t.eff += s.deflEffect; t.after += s.glAfterDeflection;
     }
+
     rows.push([], [T('TOTAL', 'txt'), T('', 'txt'), T(t.pipe, 'n0'), T(t.inv, 'n0'), T(t.hand, 'n0'), T(t.gl, 'n0', { gl: 1 }), T(t.hand ? t.gl / t.hand : 0, 'pct', { gl: 1 }), T(null, 'txt'), T(null, 'txt'), T(null, 'txt'), T(null, 'txt'),
     T(t.eff, 'n0'), T(t.after, 'n0', { gl: 1 }), T(t.hand ? t.after / t.hand : 0, 'pct', { gl: 1 }), T('', 'txt')]);
     rows.push([], [C('SUMMARY:', { k: 'title' })], ['product', 'LINE FILL', 'Inventory', 'volume handled', 'GL', '%'].map((v) => H(v)));
@@ -600,6 +609,7 @@
       rows.push([B(p, 'txt', { b: 1 }), B(pipe, 'n0'), B(o.inventory, 'n0'), B(o.handled, 'n0'), B(o.gl, 'n0', { gl: 1 }), B(o.glPct / 100, 'pct', { gl: 1 })]);
       pt.pipe += pipe; pt.inv += o.inventory; pt.hand += o.handled; pt.gl += o.gl;
     }
+
     rows.push([T('TOTAL', 'txt'), T(pt.pipe, 'n0'), T(pt.inv, 'n0'), T(pt.hand, 'n0'), T(pt.gl, 'n0', { gl: 1 }), T(pt.hand ? pt.gl / pt.hand : 0, 'pct', { gl: 1 })]);
     rows.push([], [C('DAILY TANK GAINS AND LOSSES', { k: 'title' })], [C('DATE:'), C(meta.reportDate)],
       ['date', 'tanks', 'products', 'inventory', 'volume handled', 'G/L', '%', 'STATUS', 'remarks'].map((v) => H(v)));
@@ -615,6 +625,7 @@
   const pipeOf = (r, t) => t.lineFill || 0;
   const bookAir = (r) => (r.ev.type === 'sounding' ? r.book.air : r.adjusted.air), bookC = (r) => (r.ev.type === 'sounding' ? r.book.c15 : r.adjusted.c15);
   const isSnd = (r) => r.ev.type === 'sounding';
+
   const TCOLS = [
     ['TRANSACTION PARTICULARS', 'Date', null, 'date', 11, (r) => r.ev.date],
     ['TRANSACTION PARTICULARS', 'Particulars', null, 'txt', 30, (r, t) => (r.ev.label && r.ev.type !== 'sale' ? r.ev.label : {
@@ -650,6 +661,7 @@
     ['ACTUAL INVENTORY BALANCE', 'Gains / (loss)', 'AIR', 'n0', 11, (r) => (isSnd(r) ? r.gl.air : null), 1], ['ACTUAL INVENTORY BALANCE', 'Gains / (loss)', '15C', 'n0', 11, (r) => (isSnd(r) ? r.gl.c15 : null), 1],
     ['ACTUAL INVENTORY BALANCE', 'Adjusted inventory balance', 'AIR', 'n0', 14, (r) => r.adjusted.air], ['ACTUAL INVENTORY BALANCE', 'Adjusted inventory balance', '15C', 'n0', 14, (r) => r.adjusted.c15],
   ];
+
   function tankGrid(no) {
     const t = store.tank(no), l = buildLedger(t, store.events()), s = l.summary, n = TCOLS.length, { month, y } = RD();
     const g1 = [], g2 = [], g3 = [];
@@ -661,6 +673,7 @@
         g3.push(H(sub));
       } else { g2.push(H(h, { rs: 2 })); g3.push(null); }
     }
+
     const rows = [[C('PA FUEL 118', { k: 'title' })], [C('TANK MOVEMENT', { k: 'title' })], [C('FOR THE MONTH OF ' + month + ' ' + y, { k: 'title' })], [C('TANK: ' + t.no, { k: 'title' })], [C('PRODUCT: ' + t.product, { k: 'title' })], [C('PORT:')], [], g1, g2, g3];
     const head = rows.length;
     for (const r of l.rows) rows.push(TCOLS.map(([, , , f, , get, gl]) => { const v = get(r, t); return { v: v === '' ? null : v, f, k: isSnd(r) ? 'snd' : 'b', gl: gl ? 1 : 0 }; }));
@@ -677,6 +690,7 @@
     if (c.v === null || c.v === undefined || c.v === '') return '';
     return c.f && NF[c.f] ? NF[c.f](c.v) : esc(c.v);
   }
+
   function gridHtml(g) {
     const sc = g.sticky || 0; let hdrOpen = true, hdrSeen = false;
     const body = g.rows.map((r) => {
@@ -692,6 +706,7 @@
     }).join('');
     return `<div class="tablewrap sheetwrap"><table class="sheet" data-sticky="${sc}"><tbody>${body}</tbody></table></div>`;
   }
+
   /* Freeze the column-header rows at the top and the first columns on the left (positions are measured from the drawn table). */
   function stickGrid() {
     $$('table.sheet').forEach((tb) => {
@@ -711,6 +726,7 @@
       }
     });
   }
+
 
   /* ----- the Excel file ----- */
   const XF = { n0: '#,##0;-#,##0', n1: '#,##0.0', n3: '0.000', n4: '0.0000', pct: '0.00%', date: 'yyyy-mm-dd' };
@@ -736,11 +752,13 @@
     }));
     merges.forEach((m) => ws.mergeCells(...m));
   }
+
   async function loadExcelJS() {
     if (window.ExcelJS) return window.ExcelJS;
     await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js'; s.onload = ok; s.onerror = () => no(new Error('Could not load the Excel library. Check your connection.')); document.head.appendChild(s); });
     return window.ExcelJS;
   }
+
   async function exportExcel(btn) {
     const label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing…';
     try {
@@ -764,7 +782,6 @@
       <a href="#tmr-report-tank-${sel || L[0].no}" class="${tab === 'tank' ? 'on' : ''}">Tank movement</a></div>
     ${tab === 'tank' ? `<div class="toolbar"><label style="flex-direction:row;align-items:center;gap:8px">Tank <select id="rt">${tankOptions(sel)}</select></label>
       <span class="muted">One sheet per tank, with the same column groups as the Excel sheet.</span></div>` : ''}
-    ${tab === 'balance' ? dayWarn() : ''}
     ${gridHtml(g)}
     <p class="muted" style="font-size:12px">The Excel file has all sheets: INVENTORY BALANCE, SUMMARY and one sheet for each of the ${L.length} tanks. ${tab === 'balance' ? 'Daily thruput is typed in here (the numbers come from your sheet). Day supply = volume handled ÷ daily thruput, the way your sheet works it out.' : ''}${tab === 'summary' ? 'Type the reason for a gain or loss in the remarks column. It is saved here and goes into the Excel file. ' : ''}</p>`;
     $('#xl').onclick = (e) => exportExcel(e.currentTarget);
@@ -773,7 +790,6 @@
     $$('[data-thru]').forEach((i) => (i.onchange = () => { store.setNote('thru:' + i.dataset.thru, i.value); report(arg); }));
     $$('[data-note]').forEach((i) => (i.onchange = () => { store.setNote(i.dataset.note, i.value); toast('Remark saved.'); }));
   }
-
 
   /* =====================================================================
      SOUNDINGS & RECEIPTS: one page that holds the two buttons. The forms open on top of it.

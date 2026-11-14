@@ -1355,6 +1355,19 @@ if ($candidateSo !== '') {
     /* Save one "Record Top Up": $items = [compNo => liters > 0]. Returns the entry id. */
     function lt_topup_record(array $truck, array $items, string $user): int {
         lt_topup_init(); $db = pafuel_db(); $now = lt_now()->format('Y-m-d H:i:s');
+        /* Double click / resend guard: the same user sending the same liters for the same plate within 15 seconds is the same entry. */
+        $since = lt_now(); $since->modify('-15 seconds');
+        $last = $db->prepare("SELECT id FROM truck_topup_entries WHERE plate = ? AND created_by = ? AND created_at >= ? ORDER BY id DESC LIMIT 1");
+        $last->execute([lt_plate($truck['plate']), lt_text($user, 60), $since->format('Y-m-d H:i:s')]);
+        $lid = (int)$last->fetchColumn();
+        if ($lid > 0) {
+            $cur = []; $new = [];
+            $li = $db->prepare("SELECT comp_no, volume FROM truck_topup_items WHERE entry_id = ?"); $li->execute([$lid]);
+            foreach ($li->fetchAll() as $i) { $cur[(int)$i['comp_no']] = (int)$i['volume']; }
+            foreach ($items as $c => $v) { $new[(int)$c] = (int)$v; }
+            ksort($cur); ksort($new);
+            if ($cur === $new) { return $lid; }
+        }
         $db->beginTransaction();
         try {
             $db->prepare("INSERT INTO truck_topup_entries (plate, driver, account, hauler, created_by, created_at) VALUES (?,?,?,?,?,?)")
@@ -1439,12 +1452,35 @@ if ($candidateSo !== '') {
     }
     /* [plate => sanction row] for every plate that is suspended / banned right now */
     function lt_sanctions_active(): array {
-        lt_topup_init(); $o = [];
+        lt_topup_init(); $o = []; $ended = [];
         foreach (pafuel_db()->query("SELECT * FROM truck_sanctions WHERE lifted_at IS NULL ORDER BY id") as $r) {
             $p = lt_plate($r['plate']);
-            if (lt_sanction_in_force($r)) { $o[$p] = $r; } else { unset($o[$p]); }
+            if (lt_sanction_in_force($r)) { $o[$p] = $r; } else { unset($o[$p]); $ended[] = $r; }
         }
+        if ($ended) { lt_sanctions_close_ended($ended); }
         return $o;
+    }
+    /* A suspension whose date has come already lets the truck load again (lt_sanction_in_force). Here it is also CLOSED in the table
+       (lifted_by SYSTEM, lifted_at = the end date) so the sanction history shows it ended by itself, and the audit log records it. */
+    function lt_sanctions_close_ended(array $rows): void {
+        try {
+            $st = pafuel_db()->prepare("UPDATE truck_sanctions SET lifted_at = ?, lifted_by = 'SYSTEM', lift_note = 'Suspension ended automatically' WHERE id = ? AND lifted_at IS NULL");
+            foreach ($rows as $r) {
+                $u = lt_expiry_norm($r['until_date'] ?? '');
+                $st->execute([($u !== '' ? $u : lt_now()->format('Y-m-d')) . ' 00:00:00', (int)$r['id']]);
+                if ($st->rowCount() > 0 && function_exists('sec_audit')) { sec_audit('TRUCK_REACTIVATED_AUTO', 'SUCCESS', null, ['target_type' => 'truck', 'target_id' => lt_plate($r['plate'])]); }
+            }
+        } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('[PA FUEL sanctions auto-close] ' . $e->getMessage()); }
+    }
+    /* A truck's plate was corrected / changed: its NOV history and its top up history follow it, so a ban cannot be dropped by renaming the plate. */
+    function lt_truck_plate_renamed(string $old, string $new): void {
+        $old = lt_plate($old); $new = lt_plate($new);
+        if ($old === '' || $new === '' || $old === $new) { return; }
+        try {
+            lt_topup_init(); $db = pafuel_db();
+            $db->prepare("UPDATE truck_sanctions SET plate = ? WHERE plate = ?")->execute([$new, $old]);
+            $db->prepare("UPDATE truck_topup_entries SET plate = ? WHERE plate = ?")->execute([$new, $old]);
+        } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('[PA FUEL plate rename follow-up] ' . $e->getMessage()); }
     }
     function lt_sanctions_overlay(array $trucks): array {
         try {
@@ -1481,12 +1517,31 @@ if ($candidateSo !== '') {
         $st->execute([lt_now()->format('Y-m-d H:i:s'), lt_text($user, 60), $note, lt_plate($plate)]);
         return $st->rowCount() > 0;
     }
+    /* Who may issue a NOV and reactivate a truck: Administrators and Operators (every NOV / reactivation is audit-logged with the user).
+       To make it Administrator-only again, change the body to: return lt_can_manage(); */
+    function lt_can_nov(): bool { return lt_can_manage() || app_is_operator(); }
     /* Wording for "this truck cannot be loaded" */
     function lt_block_reason(array $t): string {
         $s = (string)($t['status'] ?? '');
         if ($s === 'SUSPENDED') { $u = lt_expiry_norm($t['sanction']['until_date'] ?? ''); return 'is SUSPENDED' . ($u !== '' ? ' until ' . date('M j, Y', strtotime($u)) : '') . ' and cannot be loaded.'; }
         if ($s === 'BANNED') { return 'is BANNED and cannot be loaded.'; }
         return 'is INACTIVE and cannot be loaded.';
+    }
+    /* Red alert for the Create Ticket tab when the truck cannot be loaded (same look as TRUCK NOT FOUND). */
+    function lt_block_alert(array $t): string {
+        $e = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };
+        $s = (string)($t['status'] ?? '');
+        $title = $s === 'BANNED' ? 'TRUCK BANNED' : ($s === 'SUSPENDED' ? 'TRUCK SUSPENDED' : 'TRUCK INACTIVE');
+        $why = trim((string)($t['sanction']['reason'] ?? ''));
+        return '<div class="lt-msg err lt-no-truck-alert" role="alert" aria-live="assertive"><span class="lt-alert-icon" aria-hidden="true">'
+             . '<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></span>'
+             . '<span><strong class="lt-alert-title">' . $title . '</strong><p class="lt-alert-copy">Truck <span class="lt-plate-chip">' . $e($t['plate'] ?? '') . '</span> / ' . $e($t['driver'] ?? '') . ' '
+             . $e(lt_block_reason($t)) . ($why !== '' ? ' Reason: ' . $e($why) : '') . ' A Loading Ticket cannot be created for this truck.</p></span></div>';
+    }
+    /* A plate with several drivers: a suspension / ban belongs to the plate, so one alert covers all of them ('' when the plate is not sanctioned). */
+    function lt_block_alert_plate(array $matches): string {
+        foreach ($matches as $m) { if (in_array((string)($m['status'] ?? ''), ['SUSPENDED', 'BANNED'], true)) { return lt_block_alert($m); } }
+        return '';
     }
 
     /* ===== TANK PLANNER INTEGRATION =====================================
