@@ -113,8 +113,9 @@
      3. STORE  (server copy: loaded once, every save is sent to tmr_api.php)
      ===================================================================== */
   const DATA = makeDemo();
-  const api = async (action, payload) => {
+  const api = async (action, payload, files) => {
     const fd = new FormData(); fd.append('csrf', BOOT.csrf); fd.append('action', action); fd.append('payload', JSON.stringify(payload || {}));
+    (files || []).forEach((f) => fd.append('files[]', f, f.name));
     const r = await fetch(BOOT.api, { method: 'POST', body: fd, credentials: 'same-origin', headers: { Accept: 'application/json' } });
     let j = null; try { j = await r.json(); } catch (e) { /* not json */ }
     if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('Request failed (' + r.status + ')'));
@@ -131,9 +132,9 @@
     ticketEvents() { return DATA.events.filter((e) => e.source === 'ticket'); },
     tickets() { const m = new Map(); this.ticketEvents().forEach((e) => { if (!m.has(e.ticket)) m.set(e.ticket, { no: e.ticket, date: e.date, tank: e.tank, volume: e.volume, customer: e.customer, plate: e.plate }); }); return [...m.values()]; },
     events() { return DATA.events; },
-    addEntries(list) {
+    addEntries(list, files) {
       DATA.events.push(...list); this.notify();
-      api('add_entries', { entries: list }).then((j) => { if (j.warn) toast(j.warn); }).catch((err) => {
+      api('add_entries', { entries: list }, files).then((j) => { if (j.warn) toast(j.warn); }).catch((err) => {
         list.forEach((x) => { const i = DATA.events.indexOf(x); if (i >= 0) DATA.events.splice(i, 1); });
         toast('NOT saved: ' + err.message); route();
       });
@@ -203,9 +204,10 @@
     const issues = L.map((l) => ({ l, s: tankStatus(l.summary, meta) })).filter((x) => x.s.key !== 'ok');
     const tk = store.tickets().filter((t) => t.date === today && !voided.has(t.no)), litres = store.ticketEvents().filter((e) => e.date === today && !voided.has(e.ticket) && e.role !== 'blend').reduce((a, e) => a + e.volume, 0);
     const shown = new Set(L.map((l) => l.tank.no)), done = new Set(store.events().filter((e) => e.type === 'sounding' && e.date === today && shown.has(e.tank)).map((e) => e.tank)).size;
+    const idle = ledgers().filter((l) => !store.events().some((e) => e.tank === l.tank.no)).length;      /* tanks with no entry yet */
     main().innerHTML = `
     <div class="pagehead"><div><h1>Overview</h1><span class="muted">${esc(meta.company)} · ${esc(meta.period)} · report as of ${esc(meta.reportDate)} </span></div>
-      <div class="actions" style="margin:0"><button class="btn primary" type="button" data-open="sounding">+ Daily sounding</button><button class="btn" type="button" data-open="receipt">+ Tank movement</button></div></div>
+      <div class="actions" style="margin:0"><button class="btn primary" type="button" data-open="sounding">+ Daily sounding</button> <button class="btn" type="button" data-open="receipt">+ Tank movement</button> <button class="btn" type="button" data-xlimport="1" title="Upload the TMR import template (.xlsx) with the real soundings and tank movements">Upload Excel</button> <a class="btn" href="assets/TMR_Import_Template.xlsx" download>Download template</a>${idle ? `<button class="btn" type="button" data-fromplanner="1" title="Give every tank that has no entry yet an opening balance equal to its Current Volume in Fuel Tank Loading">Start from Fuel Tank Loading (${idle} tanks)</button>` : ''}</div></div>
     
     <div class="stats">
       <div><span>Dispatches today</span><b>${tk.length}</b><small>tickets on ${esc(today)}</small></div>
@@ -248,8 +250,10 @@
     else if (x.kind === 'receipt') bits.push([e.vessel, e.voyage, e.supplier].filter(Boolean).join(' · ') || 'Receipt', ...(e.qtyBefore != null ? [`before ${fmt0(e.qtyBefore)} L`, `remaining ${fmt0(e.qtyRemain)} L`, `discharged ${fmt0(e.qtyDischarge)} L`] : []), ...[['ETRD', e.etrd], ['WC', e.wcBir], ['DR', e.drBir], ['RR', e.rr]].filter((p) => p[1]).map((p) => p.join(' ')));
     else if (x.kind === 'pigging' || x.kind === 'other') bits.push(e.label || 'CARGOLINE PIGGING');
     else bits.push((e.label && !e.pair ? e.label : `Tank ${e.type === 'transfer_out' ? e.tank + ' → Tank ' + e.pair : e.pair + ' → Tank ' + e.tank}`) + (e.openVol != null ? ` · opening ${fmt0(e.openVol)} L · closing ${fmt0(e.closeVol)} L` : ''));
-    return bits.map(esc).join(' · ');
+    return bits.map(esc).join(' · ') + fileLinks(e);
   }
+  const fileSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  const fileLinks = (e) => (e.files && e.files.length ? `<div class="att-links">${e.files.map((f) => `<a href="tmr_file.php?id=${f.id}" target="_blank" rel="noopener" title="${esc(f.name)} (${fileSize(f.size)})">&#128206; ${esc(f.name)}</a>`).join(' ')}</div>` : '');
   function logTable(rows, compact) {
     if (!rows.length) return '<div class="empty">Nothing matches. Clear a filter or search for something else.</div>';
     return `<div class="tablewrap" ${compact ? '' : 'style="max-height:none"'}><table><thead><tr><th>Date</th><th>Time</th><th>Type</th><th>Tank</th><th>Particulars</th>${compact ? '' : '<th>Ticket</th><th>Customer</th><th>Plate</th><th>Driver</th><th>Authority / SO</th><th>Gantry</th><th>DR</th>'}<th class="num">AIR (L)</th><th class="num">15°C (L)</th>${compact ? '' : '<th class="num">Gain / (loss) 15°C</th><th>Source</th>'}</tr></thead><tbody>
@@ -353,7 +357,7 @@
   const zoneWarn = (t, mm) => { const z = (t.zones || []).find((z) => mm >= z[0] && mm <= z[1]); return z ? `<div style="grid-column:1/-1" class="err">${fmt0(mm)} mm is inside Tank ${t.no}'s ${z[2]} (${fmt0(z[0])}–${fmt0(z[1])} mm). The certified table does not apply here. Re-check before saving.</div>` : ''; };
   /* ---------- helpers for the forms ---------- */
   const lastOf = (no, key) => { const evs = sortEvents(store.events().filter((e) => e.tank === no)); for (let i = evs.length - 1; i >= 0; i--) if (evs[i][key] != null) return evs[i]; return null; };
-  
+
   /** Tank list with a search box: type "T5", "mogas" or "ethanol", or open the list with the arrow. */
   function makeCombo(root, initial, onPick) {
     root.classList.add('cb');
@@ -472,6 +476,8 @@
       ${field('To tank: opening volume (L)', `<input id="r-o2" name="open2" type="number" step="1" min="0">`, '<span id="h-o2"></span>')}${field('To tank: closing volume (L)', `<input id="r-c2" name="close2" type="number" readonly tabindex="-1">`, 'Opening + volume transferred')}</div>
     <div class="row">${field('Volume (L)', `<input id="r-vol" name="volume" type="number" step="1" min="1" required>`)}${field('Temperature (°C)', `<input id="r-temp" name="temp" type="number" step="0.1" required>`)}
       ${field('Density @15°C', `<input id="r-dens" name="density" type="number" step="0.0001" required>`, '<span id="r-dhint"></span>')}${vcfBox()}</div>
+    <div class="att" id="attWrap"><div class="att-h">Attachments <small>PDF, JPG, PNG, Word or Excel · up to 5 MB each · up to 20 files</small></div>
+      <div id="attList"></div><button class="btn sm" type="button" id="attAdd" title="Add another file">+ Add file</button></div>
     <div class="preview" id="pv"></div><div id="err" class="err" role="alert"></div>
     <div class="actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-close>Cancel</button></div>`);
     const kind = () => form.elements.kind.value, vf = vcfWire(form, () => update());
@@ -479,6 +485,7 @@
     const setIf = (name, v) => { if (!manual[name] && document.activeElement !== form.elements[name]) form.elements[name].value = v === '' || v == null ? '' : Math.round(v); };
     const layout = () => {
       const k = kind(), from = store.tank(val(form, 'tank'));
+      $('#attWrap').hidden = k !== 'receipt';
       $('#toWrap').hidden = k !== 'transfer'; $('#rcvFields').hidden = k !== 'receipt'; $('#qtyFields').hidden = k !== 'receipt'; $('#trFields').hidden = k !== 'transfer';
       $('#l1').textContent = k === 'transfer' ? 'From tank' : 'Tank';
       if (k === 'transfer') form.elements.to.innerHTML = tankOptions(null, (t) => t.product === from.product && t.no !== from.no) || '<option value="">No other tank with this product</option>';
@@ -549,8 +556,34 @@
     form.oninput = (e) => { const n = e.target && e.target.name; if (n === 'volume' || n === 'open1' || n === 'open2') manual[n] = e.target.value !== ''; vf.input(e); update(); };
     form.elements.tank.onchange = () => { layout(); update(); };
     $$('input[name=kind]', form).forEach((r) => (r.onchange = () => { manual.volume = false; layout(); update(); }));
+    /* attachments: one file chooser per file, "+ Add file" adds another one */
+    const ATT_OK = ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx', 'xls', 'xlsx'], ATT_MAX = 5 * 1024 * 1024, ATT_CAP = 20;
+    const addAtt = () => {
+      if ($$('.att-row', form).length >= ATT_CAP) { $('#err').textContent = 'You can attach at most ' + ATT_CAP + ' files.'; return; }
+      const row = document.createElement('div'); row.className = 'att-row';
+      row.innerHTML = '<input type="file" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx"><button class="btn sm" type="button" title="Remove this file" aria-label="Remove this file">&times;</button>';
+      row.querySelector('button').onclick = () => { row.remove(); if (!$$('.att-row', form).length) addAtt(); };
+      $('#attList').appendChild(row);
+    };
+    $('#attAdd').onclick = addAtt; addAtt();
+    const pickedFiles = () => $$('.att-row input[type=file]', form).flatMap((i) => [...i.files]);
+    const fileProblem = (files) => {
+      if (files.length > ATT_CAP) return 'You can attach at most ' + ATT_CAP + ' files.';
+      for (const f of files) {
+        const ext = (f.name.split('.').pop() || '').toLowerCase();
+        if (!ATT_OK.includes(ext)) return '"' + f.name + '": only PDF, JPG, PNG, Word and Excel files are allowed.';
+        if (f.size > ATT_MAX) return '"' + f.name + '" is larger than 5 MB.';
+        if (f.size < 1) return '"' + f.name + '" is empty.';
+      }
+      return '';
+    };
     layout(); update();
-    form.onsubmit = (e) => { e.preventDefault(); const ds = update(); if (!ds) return; store.addEntries(ds); saved(); };
+    form.onsubmit = (e) => {
+      e.preventDefault(); const ds = update(); if (!ds) return;
+      const files = kind() === 'receipt' ? pickedFiles() : [], bad = fileProblem(files);
+      if (bad) { $('#err').textContent = bad; return; }
+      store.addEntries(ds, files); saved();
+    };
   }
 
   /* Stands in for the Loading Ticket page: saving a ticket takes the requested liters out of the tank and writes the SALES row. */
@@ -820,6 +853,98 @@
     if (m) openForm(m[1], m[2] ? Number(m[2]) : undefined);
   }
 
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-fromplanner]'); if (!b || b.disabled) return;
+    if (!confirm('Start the TMR from Fuel Tank Loading?\n\nEvery tank that has no TMR entry yet gets an opening balance equal to its Current Volume in Fuel Tank Loading (tanks at 0 L are skipped). Tanks that already have entries are not changed.')) return;
+    b.disabled = true;
+    try { const r = await api('start_from_planner', {}); toast(r.msg || 'Started.'); setTimeout(() => location.reload(), 900); }
+    catch (err) { b.disabled = false; toast('Could not start: ' + err.message); }
+  });
+  /* Excel import: soundings + tank movements from the TMR import template (modal dialogs) */
+  (function () {
+    const css = document.createElement('style');
+    css.textContent = '.xlm-ov{position:fixed;inset:0;z-index:10000;background:rgba(15,23,20,.55);display:grid;place-items:center;padding:16px;backdrop-filter:blur(2px)}' +
+      '.xlm{background:#fff;color:#14231b;width:min(520px,100%);border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.35);overflow:hidden;font-family:inherit}' +
+      '.xlm-top{height:6px;background:#64748b}.xlm.ok .xlm-top{background:#16a34a}.xlm.warn .xlm-top{background:#eab308}.xlm.bad .xlm-top{background:#dc2626}' +
+      '.xlm-body{padding:22px 24px 8px}.xlm-head{display:flex;gap:14px;align-items:flex-start}' +
+      '.xlm-ic{flex:0 0 44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:22px;font-weight:800;background:#e2e8f0;color:#334155}' +
+      '.xlm.ok .xlm-ic{background:#dcfce7;color:#15803d}.xlm.warn .xlm-ic{background:#fef9c3;color:#a16207}.xlm.bad .xlm-ic{background:#fee2e2;color:#b91c1c}' +
+      '.xlm h3{margin:2px 0 4px;font-size:18px}.xlm p{margin:0;font-size:14px;line-height:1.45;color:#334155}' +
+      '.xlm-file{margin:14px 0 0;padding:8px 12px;border-radius:8px;background:#f1f5f9;font-size:13px;font-weight:700;word-break:break-all}' +
+      '.xlm-list{margin:14px 0 0;padding:0;list-style:none;max-height:240px;overflow:auto;border-radius:10px;border:1px solid #e2e8f0}' +
+      '.xlm-list li{padding:8px 12px;font-size:13px;line-height:1.4;border-bottom:1px solid #eef2f7}.xlm-list li:last-child{border-bottom:0}' +
+      '.xlm.ok .xlm-list{background:#f0fdf4;border-color:#bbf7d0}.xlm.warn .xlm-list{background:#fefce8;border-color:#fde68a}.xlm.bad .xlm-list{background:#fef2f2;border-color:#fecaca}' +
+      '.xlm-foot{display:flex;justify-content:flex-end;gap:10px;padding:16px 24px 20px}' +
+      '.xlm-btn{border:1px solid #cbd5e1;background:#fff;color:#14231b;border-radius:10px;padding:9px 18px;font-weight:700;font-size:14px;cursor:pointer}' +
+      '.xlm-btn.main{background:#1f4d36;border-color:#1f4d36;color:#fff}.xlm.ok .xlm-btn.main{background:#16a34a;border-color:#16a34a}.xlm.warn .xlm-btn.main{background:#ca8a04;border-color:#ca8a04}.xlm.bad .xlm-btn.main{background:#dc2626;border-color:#dc2626}' +
+      '.xlm-btn:disabled{opacity:.6;cursor:wait}.xlm-spin{width:22px;height:22px;border:3px solid #cbd5e1;border-top-color:#1f4d36;border-radius:50%;animation:xlmspin .8s linear infinite}@keyframes xlmspin{to{transform:rotate(360deg)}}';
+    document.head.appendChild(css);
+
+    const E = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    let ov = null;
+    const close = () => { if (ov) { ov.remove(); ov = null; } };
+    function show(kind, icon, title, msg, opts) {
+      opts = opts || {};
+      close();
+      ov = document.createElement('div'); ov.className = 'xlm-ov'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+      const items = (opts.items || []).map((x) => '<li>' + E(x) + '</li>').join('');
+      ov.innerHTML = '<div class="xlm ' + kind + '"><div class="xlm-top"></div><div class="xlm-body"><div class="xlm-head"><div class="xlm-ic">' + icon + '</div><div><h3>' + E(title) + '</h3><p>' + E(msg) + '</p></div></div>' +
+        (opts.file ? '<div class="xlm-file">' + E(opts.file) + '</div>' : '') + (items ? '<ul class="xlm-list">' + items + '</ul>' : '') + '</div>' +
+        '<div class="xlm-foot">' + (opts.buttons || []).map((b, i) => '<button type="button" class="xlm-btn' + (b.main ? ' main' : '') + '" data-i="' + i + '">' + E(b.label) + '</button>').join('') + '</div></div>';
+      ov.addEventListener('click', (e) => {
+        const bt = e.target.closest('.xlm-btn'); if (!bt || bt.disabled) return;
+        const b = (opts.buttons || [])[Number(bt.dataset.i)]; if (b && b.fn) b.fn();
+      });
+      document.body.appendChild(ov);
+      const f = ov.querySelector('.xlm-btn.main') || ov.querySelector('.xlm-btn'); if (f) f.focus();
+    }
+    function progress(file) {
+      close();
+      ov = document.createElement('div'); ov.className = 'xlm-ov';
+      ov.innerHTML = '<div class="xlm"><div class="xlm-top"></div><div class="xlm-body"><div class="xlm-head"><div class="xlm-ic"><div class="xlm-spin"></div></div><div><h3>Importing...</h3><p>Checking every row, then saving. Please do not close this page.</p></div></div><div class="xlm-file">' + E(file) + '</div></div><div class="xlm-foot"></div></div>';
+      document.body.appendChild(ov);
+    }
+    const reload = () => { close(); location.reload(); };
+
+    async function upload(f) {
+      progress(f.name);
+      let j = null, r = null;
+      try {
+        const fd = new FormData(); fd.append('csrf', BOOT.csrf); fd.append('file', f);
+        r = await fetch(BOOT.import, { method: 'POST', body: fd, credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        try { j = await r.json(); } catch (x) { /* not json */ }
+      } catch (err) {
+        show('bad', '!', 'Import failed', 'The file could not be sent to the server.', { items: [err.message], file: f.name, buttons: [{ label: 'Close', main: true, fn: close }] });
+        return;
+      }
+      const st = j ? (j.status || (j.ok ? 'success' : 'error')) : 'error';
+      if (st === 'success') {
+        const items = (j.details || []).slice(); if (j.warn) items.push(j.warn);
+        show('ok', '&#10003;', j.title || 'Import successful', j.msg || 'Imported.', { items, file: f.name, buttons: [{ label: 'Done', main: true, fn: reload }] });
+      } else if (st === 'nochange') {
+        show('warn', '!', j.title || 'No changes made', j.msg || 'Nothing was added.', { items: j.details || [], file: f.name, buttons: [{ label: 'Close', main: true, fn: close }] });
+      } else {
+        const items = (j && j.errors ? j.errors.slice(0, 40) : []); if (j && j.more) items.push('... and ' + j.more + ' more problem(s).');
+        const msg = (j && j.error) || ('The server answered with an error (' + (r ? r.status : '?') + ').');
+        show('bad', '&times;', (j && j.title) || 'Import failed', msg, { items, file: f.name, buttons: [{ label: 'Close', main: true, fn: (j && j.partial) ? reload : close }] });
+      }
+    }
+
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-xlimport]'); if (!b) return;
+      const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.xlsx';
+      inp.addEventListener('change', () => {
+        const f = inp.files && inp.files[0]; if (!f) return;
+        show('', '&#8682;', 'Import into the TMR?', 'Soundings and tank movements from this Excel file will be saved in the TMR.', {
+          file: f.name,
+          items: ['Every row is checked first.', 'If any row is wrong, nothing is saved and each problem is listed.', 'Rows that were already imported are skipped, never duplicated.'],
+          buttons: [{ label: 'Cancel', fn: close }, { label: 'Import', main: true, fn: () => upload(f) }]
+        });
+      });
+      inp.click();
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ov && !ov.querySelector('.xlm-spin')) close(); });
+  })();
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-open]'); if (b) openForm(b.dataset.open, b.dataset.tank ? Number(b.dataset.tank) : undefined); });
   window.addEventListener('hashchange', route);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeModal(); } });

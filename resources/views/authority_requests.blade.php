@@ -1,8 +1,30 @@
 @extends('layouts.app')
 @section('content')
 {!! $pfPre ?? '' !!}@if ($req)<?php $noPlate = trim((string)$req['plate_no']) === ''; $pending = $req['status'] === 'Pending Review';
-    $comps = $req['compartments'] ?? []; $tno = (int)($req['loading_ticket_no'] ?? 0); $cots = auth_cot_lines($req); ?>
+    $comps = $req['compartments'] ?? []; $tno = (int)($req['loading_ticket_no'] ?? 0); $cots = auth_cot_lines($req);
+    /* Notice of Violation: any suspension / ban in force on this plate (truck) or on this driver */
+    $novItems = [];
+    try { if (function_exists('lt_sanctions_scan')) { $sx = lt_sanctions_scan(); $pk = lt_plate((string)$req['plate_no']); $dk = strtoupper(lt_text((string)($req['driver'] ?? ''), 80));
+        if ($pk !== '' && isset($sx['truck'][$pk])) { $novItems[] = ['who' => 'Truck', 'name' => $pk, 'row' => $sx['truck'][$pk]]; }
+        if ($dk !== '' && isset($sx['driver'][$dk])) { $novItems[] = ['who' => 'Driver', 'name' => trim((string)$req['driver']), 'row' => $sx['driver'][$dk]]; } } }
+    catch (Throwable $e) { $novItems = []; }
+    $novShow = $novItems && $tno === 0 && $req['status'] !== 'Declined';
+    $novTitle = count($novItems) > 1 ? 'The truck and the driver both have a violation' : ($novItems && $novItems[0]['who'] === 'Truck' ? 'The truck has a violation' : 'The driver has a violation'); ?>
 <h2>Authority to Withdraw {{ implode(', ', array_filter(array_column((array)($req['companies'] ?? [['control_no' => $req['control_no']]]), 'control_no'))) }} <span class="pill {{ auth_status_class($req['status']) }}">{{ $req['status'] }}</span></h2>
+@if ($novShow)<div role="alert" style="background:#fef2f2;border:2px solid #dc2626;border-left-width:8px;border-radius:10px;padding:14px 18px;margin:0 0 16px;color:#7f1d1d;box-shadow:0 4px 14px #dc262622">
+ <div style="font-weight:900;font-size:16px;letter-spacing:.3px;margin-bottom:4px">&#9888; NOTICE OF VIOLATION &mdash; {{ $novTitle }}</div>
+ <div style="font-size:13px;margin-bottom:10px">Please review before approving this Authority to Withdraw. Loading Tickets cannot be created for a suspended or banned truck or driver.</div>
+ @foreach ($novItems as $nv)<?php $nr = $nv['row']; $isBan = (string)$nr['sanction'] === 'BANNED'; ?>
+ <div style="background:#fff;border:1px solid #fca5a5;border-radius:8px;padding:10px 14px;margin-top:8px;display:flex;flex-wrap:wrap;gap:6px 28px;align-items:center">
+  <span style="background:{!! $isBan ? '#b91c1c' : '#d97706' !!};color:#fff;font-weight:800;font-size:12px;padding:4px 10px;border-radius:999px">{{ $isBan ? 'BANNED' : 'SUSPENDED' }}</span>
+  <span><b>{{ $nv['who'] }}:</b> {{ $nv['name'] }}</span>
+  <span><b>Effective:</b> {{ !empty($nr['created_at']) ? date('M j, Y g:i A', strtotime((string)$nr['created_at'])) : '-' }}</span>
+  <span><b>{{ $isBan ? 'Duration:' : 'Suspended until:' }}</b> {{ $isBan ? 'No end date (until reactivated)' : (!empty($nr['until_date']) ? date('M j, Y', strtotime((string)$nr['until_date'])) : '-') }}</span>
+  @if (!empty($nr['reason']))<span><b>Reason:</b> {{ $nr['reason'] }}</span>@endif
+  @if (!empty($nr['created_by']))<span><b>Issued by:</b> {{ $nr['created_by'] }}</span>@endif
+ </div>
+ @endforeach
+</div>@endif
 @if ($noPlate && $pending)<div class="warn"><b>Warning:</b> there is no Plate Number recorded for this Authority to Withdraw. You can still approve it, but the Loading Ticket cannot be completed until the truck is known.</div>@endif
 @if ($pending)<div class="warn"><b>Note:</b> Staff do not allocate compartments. The Operator allocates the products per compartment when the Loading Ticket is created from this Authority.</div>@endif
 <div class="card"><div class="kv">
@@ -85,7 +107,8 @@ $productStyle = ''; ?><tr><td>{!! (int)$c['number'] !!}</td><td class="r">{{ aut
 @endif
 <div class="card">
 <a class="btn g" href="authority_requests.php">BACK</a> <a class="btn g" target="_blank" href="authority_doc.php?id={{ urlencode($req['id']) }}">VIEW / PRINT DOCUMENT</a>
-@if ($pending)<?php $msg = $noPlate ? 'Are you sure you want to approve this Authority to Withdraw? There is no Plate Number recorded.' : 'Are you sure you want to approve this Authority to Withdraw? You will then be taken to the Loading Ticket create page; no ticket is created yet.'; ?>
+@if ($pending)<?php $msg = $noPlate ? 'Are you sure you want to approve this Authority to Withdraw? There is no Plate Number recorded.' : 'Are you sure you want to approve this Authority to Withdraw? You will then be taken to the Loading Ticket create page; no ticket is created yet.';
+    if ($novItems) { $msg = 'WARNING: ' . implode(' and ', array_map(function ($nv) { return strtolower($nv['who']) . ' ' . $nv['name'] . ' is ' . ((string)$nv['row']['sanction'] === 'BANNED' ? 'BANNED' : 'SUSPENDED'); }, $novItems)) . ' (Notice of Violation).' . "\n\n" . $msg; } ?>
  <form method="post" style="display:inline" onsubmit="return confirm({{ json_encode($msg) }});">
   <input type="hidden" name="csrf" value="{{ app_csrf() }}"><input type="hidden" name="action" value="approve"><input type="hidden" name="id" value="{{ $req['id'] }}">
   <button class="btn">CONFIRM / APPROVE</button></form>

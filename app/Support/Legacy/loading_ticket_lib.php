@@ -1298,6 +1298,7 @@ if ($candidateSo !== '') {
         $db->exec("CREATE TABLE IF NOT EXISTS truck_sanctions (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
             plate VARCHAR(40) NOT NULL,
+            scope VARCHAR(8) NOT NULL DEFAULT 'TRUCK',
             driver VARCHAR(80) NOT NULL DEFAULT '',
             sanction VARCHAR(12) NOT NULL,
             until_date DATE NULL,
@@ -1309,6 +1310,9 @@ if ($candidateSo !== '') {
             lift_note VARCHAR(120) NULL,
             KEY idx_sanctions_plate (plate)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        /* NOV can hit the truck (plate) and/or the driver: older installs get the new scope column (existing rows stay TRUCK). */
+        try { if (!$db->query("SHOW COLUMNS FROM truck_sanctions LIKE 'scope'")->fetch()) { $db->exec("ALTER TABLE truck_sanctions ADD COLUMN scope VARCHAR(8) NOT NULL DEFAULT 'TRUCK' AFTER plate"); } }
+        catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('[PA FUEL sanctions scope column] ' . $e->getMessage()); }
         /* One entry per "Record Top Up" click (who / when / which truck), and one item per compartment in that entry. */
         $fresh = !$db->query("SHOW TABLES LIKE 'truck_topup_entries'")->fetch();
         $db->exec("CREATE TABLE IF NOT EXISTS truck_topup_entries (
@@ -1379,6 +1383,32 @@ if ($candidateSo !== '') {
         return $id;
     }
     /* Today's top ups only (Manila time): [plate => ['total' => int, 'comps' => [compNo => liters]]]. Starts again every day. */
+    /* [plate => top up volume in liters] for a month and / or year (0 = any, so overall) */
+    function lt_topup_overall(int $year = 0, int $month = 0): array {
+        lt_topup_init(); $w = []; $a = [];
+        if ($year > 0) { $w[] = 'YEAR(e.created_at) = ?'; $a[] = $year; }
+        if ($month > 0) { $w[] = 'MONTH(e.created_at) = ?'; $a[] = $month; }
+        $st = pafuel_db()->prepare('SELECT e.plate, SUM(i.volume) v FROM truck_topup_entries e JOIN truck_topup_items i ON i.entry_id = e.id' . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' GROUP BY e.plate');
+        $st->execute($a); $o = [];
+        foreach ($st as $r) { $p = lt_plate($r['plate']); $o[$p] = ($o[$p] ?? 0) + (int)$r['v']; }
+        return $o;
+    }
+    /* [plate => number of top ups recorded] for a month and / or year (0 = any): one "Record Top Up" click = one top up. */
+    function lt_topup_counts(int $year = 0, int $month = 0): array {
+        lt_topup_init(); $w = []; $a = [];
+        if ($year > 0) { $w[] = 'YEAR(created_at) = ?'; $a[] = $year; }
+        if ($month > 0) { $w[] = 'MONTH(created_at) = ?'; $a[] = $month; }
+        $st = pafuel_db()->prepare('SELECT plate, COUNT(*) c FROM truck_topup_entries' . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' GROUP BY plate');
+        $st->execute($a); $o = [];
+        foreach ($st as $r) { $p = lt_plate($r['plate']); $o[$p] = ($o[$p] ?? 0) + (int)$r['c']; }
+        return $o;
+    }
+    /* Years that have top up entries (newest first); the current year is always listed. */
+    function lt_topup_years(): array {
+        lt_topup_init(); $y = [(int)lt_now()->format('Y')];
+        foreach (pafuel_db()->query('SELECT DISTINCT YEAR(created_at) y FROM truck_topup_entries') as $r) { $y[] = (int)$r['y']; }
+        $y = array_values(array_unique(array_filter($y))); rsort($y); return $y;
+    }
     function lt_topup_today(): array {
         lt_topup_init(); $o = [];
         $st = pafuel_db()->prepare("SELECT e.plate, i.comp_no, SUM(i.volume) v FROM truck_topup_entries e JOIN truck_topup_items i ON i.entry_id = e.id WHERE e.created_at >= ? GROUP BY e.plate, i.comp_no");
@@ -1450,15 +1480,27 @@ if ($candidateSo !== '') {
         if (lt_sanction_in_force($r)) { return (string)$r['sanction']; }
         return 'ENDED';
     }
-    /* [plate => sanction row] for every plate that is suspended / banned right now */
-    function lt_sanctions_active(): array {
-        lt_topup_init(); $o = []; $ended = [];
+    /* Open sanctions in force right now, split by scope: ['truck' => [plate => row], 'driver' => [DRIVER NAME (upper) => row]] */
+    function lt_sanctions_scan(): array {
+        lt_topup_init(); $o = ['truck' => [], 'driver' => []]; $ended = [];
         foreach (pafuel_db()->query("SELECT * FROM truck_sanctions WHERE lifted_at IS NULL ORDER BY id") as $r) {
-            $p = lt_plate($r['plate']);
-            if (lt_sanction_in_force($r)) { $o[$p] = $r; } else { unset($o[$p]); $ended[] = $r; }
+            $isD = ($r['scope'] ?? 'TRUCK') === 'DRIVER';
+            $k = $isD ? strtoupper(lt_text($r['driver'], 80)) : lt_plate($r['plate']); $b = $isD ? 'driver' : 'truck';
+            if (lt_sanction_in_force($r)) { $o[$b][$k] = $r; } else { unset($o[$b][$k]); $ended[] = $r; }
         }
         if ($ended) { lt_sanctions_close_ended($ended); }
         return $o;
+    }
+    /* [plate => sanction row] for every plate that is suspended / banned right now */
+    function lt_sanctions_active(): array { return lt_sanctions_scan()['truck']; }
+    /* [DRIVER NAME (upper) => sanction row] for every driver that is suspended / banned right now */
+    function lt_sanctions_active_drivers(): array { return lt_sanctions_scan()['driver']; }
+    /* Last driver saved in a top up for this plate ('' if none): the default driver in the NOV form. */
+    function lt_topup_last_driver(string $plate): string {
+        lt_topup_init();
+        $st = pafuel_db()->prepare("SELECT driver FROM truck_topup_entries WHERE plate = ? AND driver <> '' ORDER BY created_at DESC, id DESC LIMIT 1");
+        $st->execute([lt_plate($plate)]);
+        return (string)$st->fetchColumn();
     }
     /* A suspension whose date has come already lets the truck load again (lt_sanction_in_force). Here it is also CLOSED in the table
        (lifted_by SYSTEM, lifted_at = the end date) so the sanction history shows it ended by itself, and the audit log records it. */
@@ -1468,7 +1510,7 @@ if ($candidateSo !== '') {
             foreach ($rows as $r) {
                 $u = lt_expiry_norm($r['until_date'] ?? '');
                 $st->execute([($u !== '' ? $u : lt_now()->format('Y-m-d')) . ' 00:00:00', (int)$r['id']]);
-                if ($st->rowCount() > 0 && function_exists('sec_audit')) { sec_audit('TRUCK_REACTIVATED_AUTO', 'SUCCESS', null, ['target_type' => 'truck', 'target_id' => lt_plate($r['plate'])]); }
+                if ($st->rowCount() > 0 && function_exists('sec_audit')) { sec_audit('TRUCK_REACTIVATED_AUTO', 'SUCCESS', null, ($r['scope'] ?? 'TRUCK') === 'DRIVER' ? ['target_type' => 'driver', 'target_id' => (string)$r['driver']] : ['target_type' => 'truck', 'target_id' => lt_plate($r['plate'])]); }
             }
         } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('[PA FUEL sanctions auto-close] ' . $e->getMessage()); }
     }
@@ -1484,10 +1526,12 @@ if ($candidateSo !== '') {
     }
     function lt_sanctions_overlay(array $trucks): array {
         try {
-            $sx = lt_sanctions_active();
+            $sx = lt_sanctions_scan(); $st = $sx['truck']; $sd = $sx['driver'];
             foreach ($trucks as $k => $t) {
-                $p = lt_plate($t['plate'] ?? '');
-                if (isset($sx[$p]) && ($t['status'] ?? '') === 'ACTIVE') { $trucks[$k]['status'] = (string)$sx[$p]['sanction']; $trucks[$k]['sanction'] = $sx[$p]; }
+                if (($t['status'] ?? '') !== 'ACTIVE') { continue; }
+                $p = lt_plate($t['plate'] ?? ''); $d = strtoupper(lt_text($t['driver'] ?? '', 80));
+                if (isset($st[$p])) { $trucks[$k]['status'] = (string)$st[$p]['sanction']; $trucks[$k]['sanction'] = $st[$p]; }
+                elseif ($d !== '' && isset($sd[$d])) { $trucks[$k]['status'] = (string)$sd[$d]['sanction']; $trucks[$k]['sanction'] = $sd[$d]; }
             }
         } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('[PA FUEL sanctions] ' . $e->getMessage()); }
         return $trucks;
@@ -1498,22 +1542,33 @@ if ($candidateSo !== '') {
         $st->execute([lt_plate($plate)]);
         return $st->fetchAll();
     }
-    /* Issue a NOV. Any sanction still in force on this plate is closed first (so a suspension can be upgraded to a ban). */
-    function lt_sanction_apply(string $plate, string $driver, string $type, string $until, string $reason, string $user): void {
+    /* Issue a NOV on the TRUCK (plate) or on the DRIVER (that driver on any truck). A sanction still in force on the same target is closed first (so a suspension can be upgraded to a ban). */
+    function lt_sanction_apply(string $plate, string $driver, string $type, string $until, string $reason, string $user, string $scope = 'TRUCK'): void {
         lt_topup_init(); $db = pafuel_db(); $now = lt_now()->format('Y-m-d H:i:s'); $plate = lt_plate($plate);
+        $scope = $scope === 'DRIVER' ? 'DRIVER' : 'TRUCK'; $driver = lt_text($driver, 80);
         $db->beginTransaction();
         try {
-            $up = $db->prepare("UPDATE truck_sanctions SET lifted_at = ?, lifted_by = ?, lift_note = ? WHERE plate = ? AND lifted_at IS NULL");
-            $up->execute([$now, lt_text($user, 60), 'Replaced by a new NOV', $plate]);
-            $in = $db->prepare("INSERT INTO truck_sanctions (plate, driver, sanction, until_date, reason, created_by, created_at) VALUES (?,?,?,?,?,?,?)");
-            $in->execute([$plate, lt_text($driver, 80), $type, $type === 'SUSPENDED' ? $until : null, $reason !== '' ? lt_text($reason, 255) : null, lt_text($user, 60), $now]);
+            if ($scope === 'DRIVER') {
+                $up = $db->prepare("UPDATE truck_sanctions SET lifted_at = ?, lifted_by = ?, lift_note = ? WHERE scope = 'DRIVER' AND driver = ? AND lifted_at IS NULL");
+                $up->execute([$now, lt_text($user, 60), 'Replaced by a new NOV', $driver]);
+            } else {
+                $up = $db->prepare("UPDATE truck_sanctions SET lifted_at = ?, lifted_by = ?, lift_note = ? WHERE plate = ? AND scope = 'TRUCK' AND lifted_at IS NULL");
+                $up->execute([$now, lt_text($user, 60), 'Replaced by a new NOV', $plate]);
+            }
+            $in = $db->prepare("INSERT INTO truck_sanctions (plate, scope, driver, sanction, until_date, reason, created_by, created_at) VALUES (?,?,?,?,?,?,?,?)");
+            $in->execute([$plate, $scope, $driver, $type, $type === 'SUSPENDED' ? $until : null, $reason !== '' ? lt_text($reason, 255) : null, lt_text($user, 60), $now]);
             $db->commit();
         } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } $db->rollBack(); throw $e; }
     }
-    /* Reactivate: lift whatever sanction is open on this plate. */
-    function lt_sanction_lift(string $plate, string $user, string $note = 'Reactivated'): bool {
+    /* Reactivate: lift the open sanction on this plate (TRUCK) or on this driver (DRIVER). */
+    function lt_sanction_lift(string $plate, string $user, string $note = 'Reactivated', string $scope = 'TRUCK', string $driver = ''): bool {
         lt_topup_init();
-        $st = pafuel_db()->prepare("UPDATE truck_sanctions SET lifted_at = ?, lifted_by = ?, lift_note = ? WHERE plate = ? AND lifted_at IS NULL");
+        if ($scope === 'DRIVER') {
+            $st = pafuel_db()->prepare("UPDATE truck_sanctions SET lifted_at = ?, lifted_by = ?, lift_note = ? WHERE scope = 'DRIVER' AND driver = ? AND lifted_at IS NULL");
+            $st->execute([lt_now()->format('Y-m-d H:i:s'), lt_text($user, 60), $note, lt_text($driver, 80)]);
+            return $st->rowCount() > 0;
+        }
+        $st = pafuel_db()->prepare("UPDATE truck_sanctions SET lifted_at = ?, lifted_by = ?, lift_note = ? WHERE plate = ? AND scope = 'TRUCK' AND lifted_at IS NULL");
         $st->execute([lt_now()->format('Y-m-d H:i:s'), lt_text($user, 60), $note, lt_plate($plate)]);
         return $st->rowCount() > 0;
     }
@@ -1540,7 +1595,7 @@ if ($candidateSo !== '') {
     }
     /* A plate with several drivers: a suspension / ban belongs to the plate, so one alert covers all of them ('' when the plate is not sanctioned). */
     function lt_block_alert_plate(array $matches): string {
-        foreach ($matches as $m) { if (in_array((string)($m['status'] ?? ''), ['SUSPENDED', 'BANNED'], true)) { return lt_block_alert($m); } }
+        foreach ($matches as $m) { if (in_array((string)($m['status'] ?? ''), ['SUSPENDED', 'BANNED'], true) && (($m['sanction']['scope'] ?? 'TRUCK') !== 'DRIVER')) { return lt_block_alert($m); } }
         return '';
     }
 

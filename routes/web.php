@@ -61,6 +61,8 @@ Route::withoutMiddleware([$noForgery])->group(function () {
     Route::match(['GET', 'POST'], '/register', [RegisterController::class, 'index'])->name('register')->block(10, 10);
     Route::match(['GET', 'POST'], '/tmr.php', [TmrController::class, 'index'])->name('tmr')->block(10, 10);
     Route::post('/tmr_api.php', [TmrController::class, 'api'])->name('tmr.api')->block(10, 10);
+    Route::post('/tmr_import.php', [TmrController::class, 'import'])->name('tmr.import')->block(10, 10);
+    Route::get('/tmr_file.php', [TmrController::class, 'file'])->name('tmr.file');
     Route::post('/switch_role.php', [SwitchRoleController::class, 'index'])->name('switch.role')->block(10, 10);
     Route::get('/scada_data.php', [ScadaDataController::class, 'index'])->name('scada.data')->block(10, 10);
 });

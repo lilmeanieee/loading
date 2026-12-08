@@ -1370,7 +1370,7 @@ suggestCompartmentSealEnd(true);
       .tu-modal h2{margin:0 0 4px;font-size:22px;font-weight:800;text-transform:uppercase;letter-spacing:.01em}.tu-modal .who{margin:0 0 16px;color:var(--muted);font-size:13.5px}.tu-modal .tu-btnrow{justify-content:flex-end;margin-top:18px}
       .tu-choices{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}.tu-choice{position:relative}.tu-choice input{position:absolute;opacity:0;inset:0;cursor:pointer;margin:0}
       .tu-choice div{border:2px solid var(--line);border-radius:10px;padding:12px;height:100%}.tu-choice b{display:block;font-size:16px;text-transform:uppercase;letter-spacing:.02em}.tu-choice span{font-size:12.5px;color:var(--muted)}
-      .tu-choice input:checked + div{border-color:var(--red);background:var(--bad-bg)}.tu-choice input:focus-visible + div{outline:2px solid var(--focus);outline-offset:2px}
+      .tu-field[hidden]{display:none}.tu-choice input:checked + div{border-color:var(--red);background:var(--bad-bg)}.tu-choice input:focus-visible + div{outline:2px solid var(--focus);outline-offset:2px}
       .tu-stack{display:grid;gap:12px}.tu-hint{font-size:12.5px;color:var(--muted);margin:0}.tu-err{color:var(--bad-ink);font-size:12.5px;margin:0}.tu-lbl{font-weight:700;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
       @media (max-width:560px){.tu-choices{grid-template-columns:1fr}.tu-meta{margin-left:0;width:100%}}
      </style>
@@ -1436,7 +1436,10 @@ suggestCompartmentSealEnd(true);
       q.addEventListener('input',function(){clearTimeout(t);t=setTimeout(function(){try{sessionStorage.setItem(KEY,'1');}catch(e){}f.submit();},500);});
      })();
      </script>
-     @elseif ($show !== '' && isset($trucks[$show]))<?php $tr = $trucks[$show]; $tuP = lt_plate($tr['plate']); $tuTodayAll = lt_topup_today(); $tuDayC = $tuTodayAll[$tuP]['comps'] ?? []; $tuDayT = (int)($tuTodayAll[$tuP]['total'] ?? 0); $tuCaps = lt_active($tr); $tuOk = $tr['status'] === 'ACTIVE'; $tuSanc = $tr['sanction'] ?? null; ?>
+     @elseif ($show !== '' && isset($trucks[$show]))<?php $tr = $trucks[$show]; $tuP = lt_plate($tr['plate']); $tuTodayAll = lt_topup_today(); $tuDayC = $tuTodayAll[$tuP]['comps'] ?? []; $tuDayT = (int)($tuTodayAll[$tuP]['total'] ?? 0); $tuCaps = lt_active($tr); $tuSanc = $tr['sanction'] ?? null;
+        /* One truck = one plate: every driver of this plate goes in the driver dropdown (drivers that cannot load are listed but disabled). */
+        $tuPlateRows = []; foreach ($trucks as $tx2) { if (lt_plate($tx2['plate']) === $tuP) { $tuPlateRows[] = $tx2; } }
+        $tuOk = false; foreach ($tuPlateRows as $tx2) { if ($tx2['status'] === 'ACTIVE') { $tuOk = true; break; } } ?>
      <a class="tu-back" href="{{ $self }}?tab=topup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>Back to Top Up</a>
      <div class="tu-head"><div class="tu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h11v10H3zM14 9h4l3 3v4h-7"/><circle cx="7.5" cy="17.5" r="1.8"/><circle cx="17.5" cy="17.5" r="1.8"/></svg></div><div><h2>Truck {{ $tr['plate'] }}</h2><p>Vehicle profile and top up activity</p></div></div>
      @if (!$tuOk)<div class="tu-notice {!! $tr['status'] === 'BANNED' ? 'bad' : 'warn' !!}">This truck {{ lt_block_reason($tr) }} Top ups cannot be recorded until it is reactivated.@if (trim((string)($tuSanc['reason'] ?? '')) !== '') Reason on file: {{ $tuSanc['reason'] }}@endif</div>@endif
@@ -1444,7 +1447,7 @@ suggestCompartmentSealEnd(true);
       <div class="tu-card"><small>Account</small><strong>{{ $tr['account'] }}</strong></div>
       <div class="tu-card"><small>Hauler</small><strong>{{ $tr['hauler'] }}</strong></div>
       <div class="tu-card"><small>Hauler address</small><strong>{{ ($tr['hauler_address'] ?? '') !== '' ? $tr['hauler_address'] : '-' }}</strong></div>
-      <div class="tu-card"><small>Driver</small><strong>{{ $tr['driver'] }}</strong></div>
+      <div class="tu-card"><small>Driver{!! ($canTopup && $tuOk && count($tuPlateRows) > 1) ? ' *' : '' !!}</small>@if ($canTopup && $tuOk && count($tuPlateRows) > 1)<select id="tuDriver" name="driver_key" form="tuForm" required class="tu-drv" style="width:100%;min-width:0;border:1px solid var(--line);border-radius:6px;padding:8px 10px;background:var(--surface);font-weight:700;text-transform:uppercase"><option value="">-- Select driver --</option>@foreach ($tuPlateRows as $tx2)<option value="{{ $tx2['key'] }}"{!! $tx2['status'] !== 'ACTIVE' ? ' disabled' : '' !!}>{{ $tx2['driver'] !== '' ? $tx2['driver'] : '(no driver)' }}{!! $tx2['status'] !== 'ACTIVE' ? ' - ' . h($tx2['status']) : '' !!}</option>@endforeach</select>@else @if ($canTopup && $tuOk)<input type="hidden" id="tuDriver" name="driver_key" form="tuForm" value="{{ $tuPlateRows[0]['key'] }}" data-name="{{ $tuPlateRows[0]['driver'] }}">@endif<strong>{{ implode(', ', array_filter(array_map(function ($x) { return $x['driver']; }, $tuPlateRows))) }}</strong>@endif</div>
       <div class="tu-card"><small>Seal count</small><strong>{{ $tr['seals'] !== '' ? $tr['seals'] : '-' }}</strong></div>
       <div class="tu-card"><small>Truck status</small>{!! $tuPill($tr) !!}</div>
       <div class="tu-card"><small>Compartments</small><strong>{!! (int)$tr['n'] !!}</strong></div>
@@ -1468,53 +1471,86 @@ suggestCompartmentSealEnd(true);
       @if ($canTopup && $tuOk)<div class="tu-btnrow"><button type="submit" class="tu-btn lg" id="tuRecord" disabled>Record Top Up</button><button type="button" class="tu-btn ghost lg" id="tuClear">Clear</button></div>@endif
      </form>
      @if ($canTopup && $tuOk)<script>
-     (function(){var f=document.getElementById('tuForm'),ins=[].slice.call(document.querySelectorAll('.tu-in')),btn=document.getElementById('tuRecord'),plate={!! json_encode((string)$tr['plate']) !!};
+     (function(){var f=document.getElementById('tuForm'),ins=[].slice.call(document.querySelectorAll('.tu-in')),btn=document.getElementById('tuRecord'),drv=document.getElementById('tuDriver'),plate={!! json_encode((string)$tr['plate']) !!};
       function fmt(n){return n.toLocaleString('en-US');}
+      function dn(){return drv.tagName==='SELECT'?drv.options[drv.selectedIndex].text.trim():(drv.dataset.name||'');}
       function val(i){var v=parseInt(i.value,10);return v>0?v:0;}
       function sum(){var t=0,n=0;ins.forEach(function(i){var v=val(i),c=document.getElementById('cell-'+i.name.replace(/\D/g,''));if(v>0){t+=v;n++;}if(c){c.classList.toggle('has',v>0);}});return {t:t,n:n};}
-      function calc(){var s=sum(),all=document.getElementById('sAll');document.getElementById('sNew').textContent=fmt(s.t)+' L';document.getElementById('sCount').textContent=s.n;all.textContent=fmt(parseInt(all.dataset.base,10)+s.t)+' L';btn.disabled=s.t===0;}
-      ins.forEach(function(i){i.addEventListener('input',function(){var v=i.value.replace(/\D/g,'').slice(0,5);if(v!==i.value){i.value=v;}calc();});});calc();
+      function calc(){var s=sum(),all=document.getElementById('sAll');document.getElementById('sNew').textContent=fmt(s.t)+' L';document.getElementById('sCount').textContent=s.n;all.textContent=fmt(parseInt(all.dataset.base,10)+s.t)+' L';btn.disabled=s.t===0||!drv.value;}
+      ins.forEach(function(i){i.addEventListener('input',function(){var v=i.value.replace(/\D/g,'').slice(0,5);if(v!==i.value){i.value=v;}calc();});});
+      drv.addEventListener('change',calc);calc();
       document.getElementById('tuClear').addEventListener('click',function(){ins.forEach(function(i){i.value='';});calc();});
       /* Enter in a field never saves: only the Record Top Up button does, and it asks first */
       f.addEventListener('keydown',function(e){if(e.key==='Enter'&&e.target.tagName!=='BUTTON'){e.preventDefault();}});
       f.addEventListener('submit',function(e){var lines=[];
+       if(!drv.value){e.preventDefault();alert('Select the driver for this top up.');drv.focus();return;}
        ins.forEach(function(i){if(val(i)>0){lines.push('Compartment '+i.name.replace(/\D/g,'')+':  +'+fmt(val(i))+' L');}});
        if(!lines.length){e.preventDefault();return;}
-       if(!confirm('Record this top up for truck '+plate+'?\n\n'+lines.join('\n')+'\n\nTotal: '+fmt(sum().t)+' L')){e.preventDefault();}});
+       if(!confirm('Record this top up for truck '+plate+(dn()?' / '+dn():'')+'?\n\n'+lines.join('\n')+'\n\nTotal: '+fmt(sum().t)+' L')){e.preventDefault();}});
      })();
      </script>@endif
      @else<?php $sq = trim((string)($_GET['q'] ?? '')); $tuTodayAll = lt_topup_today(); $cnt = 0;
         $fSt = strtoupper(trim((string)($_GET['status'] ?? ''))); if (!in_array($fSt, ['ACTIVE', 'SUSPENDED', 'BANNED', 'INACTIVE'], true)) { $fSt = ''; }
         $fTd = (string)($_GET['today'] ?? ''); if (!in_array($fTd, ['with', 'none'], true)) { $fTd = ''; }
         $fAc = trim((string)($_GET['account'] ?? '')); $tuAccs = []; foreach ($trucks as $tx0) { if (trim((string)$tx0['account']) !== '') { $tuAccs[(string)$tx0['account']] = (string)$tx0['account']; } } natcasesort($tuAccs); $tuAccs = array_values($tuAccs);
-        $tuFiltered = $sq !== '' || $fSt !== '' || $fTd !== '' || $fAc !== ''; ?>
+        $fMo = (int)($_GET['month'] ?? 0); if ($fMo < 1 || $fMo > 12) { $fMo = 0; }
+        $fYr = (int)($_GET['year'] ?? 0); if ($fYr < 2000 || $fYr > 2100) { $fYr = 0; }
+        $tuYears = lt_topup_years(); if ($fYr && !in_array($fYr, $tuYears, true)) { $tuYears[] = $fYr; rsort($tuYears); }
+        $tuCounts = lt_topup_counts($fYr, $fMo); $tuOverall = lt_topup_overall($fYr, $fMo);
+        $tuMonths = [1 => 'January', 2 => 'February', 3 => 'March', 4 => 'April', 5 => 'May', 6 => 'June', 7 => 'July', 8 => 'August', 9 => 'September', 10 => 'October', 11 => 'November', 12 => 'December'];
+        $tuPeriod = ($fMo || $fYr) ? trim(($fMo ? $tuMonths[$fMo] : '') . ' ' . ($fYr ?: '')) : 'All time';
+        $tuFiltered = $sq !== '' || $fSt !== '' || $fTd !== '' || $fAc !== '' || $fMo || $fYr;
+        /* One row per truck (plate), however many drivers it has. */
+        $tuGroups = []; foreach ($trucks as $tx1) { $tuGroups[lt_plate($tx1['plate'])][] = $tx1; }
+        $tuSx = lt_sanctions_scan(); ?>
      <form method="get" class="tu-toolbar" role="search"><input type="hidden" name="tab" value="topup"><div class="tu-trow"><div class="tu-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input name="q" type="search" aria-label="Search trucks" placeholder="Search Plate, Driver or Hauler" value="{{ $sq }}" maxlength="100" autocomplete="off"></div>
       <button class="tu-btn lg">Search</button></div>
       <div class="tu-trow"><div class="tu-field tu-inl"><label for="tuFSt">Status</label><select id="tuFSt" name="status"><option value="">All status</option>@foreach (['ACTIVE' => 'Active', 'SUSPENDED' => 'Suspended', 'BANNED' => 'Banned', 'INACTIVE' => 'Inactive'] as $sk => $sl)<option value="{{ $sk }}"{!! $fSt === $sk ? ' selected' : '' !!}>{{ $sl }}</option>@endforeach</select></div>
       <div class="tu-field tu-inl"><label for="tuFAc">Account</label><select id="tuFAc" name="account"><option value="">All accounts</option>@foreach ($tuAccs as $ac)<option value="{{ $ac }}"{!! strcasecmp($fAc, $ac) === 0 ? ' selected' : '' !!}>{{ $ac }}</option>@endforeach</select></div>
       <div class="tu-field tu-inl"><label for="tuFTd">Top up today</label><select id="tuFTd" name="today"><option value="">All trucks</option><option value="with"{!! $fTd === 'with' ? ' selected' : '' !!}>Topped up today</option><option value="none"{!! $fTd === 'none' ? ' selected' : '' !!}>No top up today</option></select></div>
+      <div class="tu-field tu-inl"><label for="tuFMo">Top ups: month</label><select id="tuFMo" name="month"><option value="">All months</option>@foreach ($tuMonths as $mk => $ml)<option value="{{ $mk }}"{!! $fMo === $mk ? ' selected' : '' !!}>{{ $ml }}</option>@endforeach</select></div>
+      <div class="tu-field tu-inl"><label for="tuFYr">Top ups: year</label><select id="tuFYr" name="year"><option value="">All years</option>@foreach ($tuYears as $yk)<option value="{{ $yk }}"{!! $fYr === $yk ? ' selected' : '' !!}>{{ $yk }}</option>@endforeach</select></div>
       @if ($tuFiltered)<a class="tu-btn ghost lg" href="{{ $self }}?tab=topup">&times; Clear</a>@endif
-      <span class="tu-meta">Top Up Volume shows the current day only. It starts again each day, and every entry stays in Top Up History.</span></div></form>
-     <script>(function(){['tuFSt','tuFAc','tuFTd'].forEach(function(id){var el=document.getElementById(id);if(el){el.addEventListener('change',function(){el.form.submit();});}});})();</script>
-     <div class="tu-wrap"><table class="tu-grid"><thead><tr><th>#</th><th>Plate Number</th><th>Account</th><th>Hauler</th><th>Driver</th><th class="num">Total Volume</th><th class="num">Top Up Volume <span class="tu-th-sub">&middot; Today</span></th><th>Status</th><th>Actions</th></tr></thead><tbody>
-     @foreach ($trucks as $tr)<?php
-        if ($sq !== '') { $hay = strtolower($tr['plate'] . ' ' . $tr['driver'] . ' ' . $tr['hauler'] . ' ' . $tr['account']); $nq = strtolower($sq); if (strpos($hay, $nq) === false && strpos(str_replace(' ', '', $hay), str_replace(' ', '', $nq)) === false) { continue; } }
-        $tuV = (int)($tuTodayAll[lt_plate($tr['plate'])]['total'] ?? 0);
-        if (($fSt !== '' && (string)$tr['status'] !== $fSt) || ($fAc !== '' && strcasecmp((string)$tr['account'], $fAc) !== 0) || ($fTd === 'with' && $tuV <= 0) || ($fTd === 'none' && $tuV > 0)) { continue; }
-        $cnt++; $tuOk = $tr['status'] === 'ACTIVE'; $tuSanc = $tr['sanction'] ?? null; ?>
-      <tr><td><b>#{{ $cnt }}</b></td><td><b>{{ $tr['plate'] }}</b></td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{{ $tr['driver'] }}</td>
-       <td class="num tu-vol tu-nums">{{ number_format(array_sum(lt_active($tr))) }} L</td><td class="num tu-nums {!! $tuV ? 'tu-vol' : 'tu-zero' !!}">{{ ($tuV ? '+' : '') . number_format($tuV) }} L</td><td>{!! $tuPill($tr) !!}</td>
-       <td><div class="tu-actions">@if ($tuOk)<a class="tu-btn" href="{{ $self }}?tab=topup&show={!! urlencode($tr['key']) !!}">Top Up</a>@else<button type="button" class="tu-btn" disabled title="Truck is {{ strtolower($tr['status']) }}">Top Up</button>@endif
-        @if ($canNov)@if ($tuOk)<button type="button" class="tu-btn danger tu-act" data-act="nov" data-key="{{ $tr['key'] }}" data-plate="{{ $tr['plate'] }}" data-driver="{{ $tr['driver'] }}" data-hauler="{{ $tr['hauler'] }}" title="Notice of Violation">NOV</button>@elseif (in_array($tr['status'], ['SUSPENDED', 'BANNED'], true))<button type="button" class="tu-btn gray tu-act" data-act="react" data-key="{{ $tr['key'] }}" data-plate="{{ $tr['plate'] }}" data-driver="{{ $tr['driver'] }}" data-state="{{ $tr['status'] }}" data-until="{{ !empty($tuSanc['until_date']) ? date('M j, Y', strtotime($tuSanc['until_date'])) : '' }}" data-reason="{{ $tuSanc['reason'] ?? '' }}">Reactivate</button>@endif @endif</div></td></tr>
+      <span class="tu-meta">Total Top Up Volume is the overall volume of every top up recorded for the truck. Every entry stays in Top Up History.</span></div></form>
+     <script>(function(){['tuFSt','tuFAc','tuFTd','tuFMo','tuFYr'].forEach(function(id){var el=document.getElementById(id);if(el){el.addEventListener('change',function(){el.form.submit();});}});})();</script>
+     <div class="tu-wrap"><table class="tu-grid"><thead><tr><th>#</th><th>Plate Number</th><th>Account</th><th>Hauler</th><th>Driver</th><th class="num">Total Volume</th><th class="num">Total Top Up Volume <span class="tu-th-sub">&middot; {{ ($fMo || $fYr) ? $tuPeriod : 'Overall' }}</span></th><th class="num">Times Topped Up <span class="tu-th-sub">&middot; {{ $tuPeriod }}</span></th><th>Status</th><th>Actions</th></tr></thead><tbody>
+     @foreach ($tuGroups as $tuPk => $tuRows)<?php
+        $tr = $tuRows[0]; $tuDrv = []; $tuHasSt = []; $tuOk = false; $tuActRow = null;
+        foreach ($tuRows as $tx3) { $dn3 = trim((string)$tx3['driver']); if ($dn3 !== '' && !isset($tuDrv[strtoupper($dn3)])) { $tuDrv[strtoupper($dn3)] = $dn3; } $tuHasSt[(string)$tx3['status']] = true; if ($tx3['status'] === 'ACTIVE' && !$tuOk) { $tuOk = true; $tuActRow = $tx3; } }
+        if ($sq !== '') { $hay = strtolower($tr['plate'] . ' ' . implode(' ', $tuDrv) . ' ' . $tr['hauler'] . ' ' . $tr['account']); $nq = strtolower($sq); if (strpos($hay, $nq) === false && strpos(str_replace(' ', '', $hay), str_replace(' ', '', $nq)) === false) { continue; } }
+        $tuV = (int)($tuTodayAll[$tuPk]['total'] ?? 0);
+        if (($fSt !== '' && !isset($tuHasSt[$fSt])) || ($fAc !== '' && strcasecmp((string)$tr['account'], $fAc) !== 0) || ($fTd === 'with' && $tuV <= 0) || ($fTd === 'none' && $tuV > 0)) { continue; }
+        $cnt++; $tuPillRow = $tuActRow ?: $tr;
+        /* Driver-only sanctions: the truck stays Active, the note under the status says which driver cannot load. */
+        $tuDrvNote = '';
+        if ($tuOk) { foreach ($tuRows as $tx3) { if (in_array($tx3['status'], ['SUSPENDED', 'BANNED'], true) && (($tx3['sanction']['scope'] ?? '') === 'DRIVER')) { $tuDrvNote .= '<span class="tu-until">Driver ' . h($tx3['driver']) . ' ' . ($tx3['status'] === 'BANNED' ? 'banned' : 'suspended until ' . h(date('M j, Y', strtotime((string)($tx3['sanction']['until_date'] ?? ''))))) . '</span>'; } } }
+        /* Sanctions that Reactivate can lift on this truck: the truck itself and / or any of its drivers */
+        $tuSL = [];
+        if (isset($tuSx['truck'][$tuPk])) { $sr = $tuSx['truck'][$tuPk]; $tuSL[] = ['value' => 'TRUCK', 'label' => 'Truck ' . $tr['plate'], 'state' => (string)$sr['sanction'], 'until' => !empty($sr['until_date']) ? date('M j, Y', strtotime($sr['until_date'])) : '', 'reason' => (string)($sr['reason'] ?? '')]; }
+        foreach ($tuDrv as $du3 => $dn3) { if (isset($tuSx['driver'][$du3])) { $sr = $tuSx['driver'][$du3]; $tuSL[] = ['value' => 'DRIVER:' . $dn3, 'label' => 'Driver ' . $dn3, 'state' => (string)$sr['sanction'], 'until' => !empty($sr['until_date']) ? date('M j, Y', strtotime($sr['until_date'])) : '', 'reason' => (string)($sr['reason'] ?? '')]; } }
+        /* NOV driver dropdown: every driver of this plate; default = the driver of the last saved top up, else the first active one */
+        $tuNovD = []; $tuNovDef = '';
+        foreach ($tuRows as $tx3) { $tuNovD[] = ['key' => (string)$tx3['key'], 'name' => (string)$tx3['driver'], 'state' => (string)$tx3['status']]; }
+        if (count($tuRows) > 1) { $lastD = strtoupper(trim(lt_topup_last_driver($tr['plate']))); if ($lastD !== '') { foreach ($tuRows as $tx3) { if (strtoupper(trim((string)$tx3['driver'])) === $lastD) { $tuNovDef = (string)$tx3['key']; break; } } } }
+        if ($tuNovDef === '') { $tuNovDef = (string)(($tuActRow ?: $tr)['key']); } ?>
+      <tr><td><b>#{{ $cnt }}</b></td><td><b>{{ $tr['plate'] }}</b></td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{!! implode('<br>', array_map('h', $tuDrv)) !!}</td>
+       <td class="num tu-vol tu-nums">{{ number_format(array_sum(lt_active($tr))) }} L</td><td class="num tu-nums {!! ($tuOverall[$tuPk] ?? 0) ? 'tu-vol' : 'tu-zero' !!}">{{ number_format($tuOverall[$tuPk] ?? 0) }} L</td><td class="num tu-nums {!! ($tuCounts[$tuPk] ?? 0) ? 'tu-vol' : 'tu-zero' !!}">{{ number_format($tuCounts[$tuPk] ?? 0) }}</td><td>{!! $tuPill($tuPillRow) !!}{!! $tuDrvNote !!}</td>
+       <td><div class="tu-actions">@if ($tuOk)<a class="tu-btn" href="{{ $self }}?tab=topup&show={!! urlencode($tuPillRow['key']) !!}">Top Up</a>@else<button type="button" class="tu-btn" disabled title="Truck is {{ strtolower($tr['status']) }}">Top Up</button>@endif
+        @if ($canNov)@if ($tuOk)<button type="button" class="tu-btn danger tu-act" data-act="nov" data-key="{{ $tuPillRow['key'] }}" data-plate="{{ $tr['plate'] }}" data-hauler="{{ $tr['hauler'] }}" data-drivers="{{ json_encode($tuNovD) }}" data-default="{{ $tuNovDef }}" title="Notice of Violation">NOV</button>@endif @if ($tuSL)<button type="button" class="tu-btn gray tu-act" data-act="react" data-key="{{ $tuPillRow['key'] }}" data-plate="{{ $tr['plate'] }}" data-sanctions="{{ json_encode($tuSL) }}">Reactivate</button>@endif @endif</div></td></tr>
      @endforeach
-     @if ($cnt === 0)<tr><td colspan="9" class="tu-empty">{{ $tuFiltered ? 'No trucks match these filters.' : 'No trucks yet.' }}</td></tr>@endif
+     @if ($cnt === 0)<tr><td colspan="10" class="tu-empty">{{ $tuFiltered ? 'No trucks match these filters.' : 'No trucks yet.' }}</td></tr>@endif
      </tbody></table></div>
-     <p class="tu-hint" style="margin-top:10px">Showing {!! (int)$cnt !!} of {!! (int)count($trucks) !!} truck(s)</p>
+     <p class="tu-hint" style="margin-top:10px">Showing {!! (int)$cnt !!} of {!! (int)count($tuGroups) !!} truck(s)</p>
      @if ($canNov)
      <div class="tu-overlay" id="tuOverlay" hidden><div class="tu-modal" role="dialog" aria-modal="true" aria-labelledby="tuMTitle">
       <form method="post" id="novForm" hidden><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_nov"><input type="hidden" name="truck_key" class="tu-key">
        <h2 id="tuMTitle">Notice of Violation</h2><p class="who" id="novWho"></p>
-       <div class="tu-stack"><div><div class="tu-lbl">Action</div><div class="tu-choices">
+       <div class="tu-stack"><div><div class="tu-lbl">Apply to</div><div class="tu-choices">
+        <label class="tu-choice"><input type="checkbox" name="nov_truck" id="novTruck" value="1" checked><div><b>Truck</b><span>Blocks every driver of this plate.</span></div></label>
+        <label class="tu-choice"><input type="checkbox" name="nov_driver_on" id="novDriverOn" value="1"><div><b>Driver</b><span>Blocks this driver on any truck.</span></div></label></div>
+        <p class="tu-err" id="novTgtErr" hidden>Choose the truck, the driver, or both.</p></div>
+        <div class="tu-field" id="novDrvBox" hidden><label for="novDriver">Driver</label><select name="nov_driver" id="novDriver"></select></div>
+        <div><div class="tu-lbl">Action</div><div class="tu-choices">
         <label class="tu-choice"><input type="radio" name="nov_type" value="SUSPENDED" checked><div><b>Suspend</b><span>Temporary, lifted on a date you choose.</span></div></label>
         <label class="tu-choice"><input type="radio" name="nov_type" value="BANNED"><div><b>Ban</b><span>Permanent until someone reactivates it.</span></div></label></div></div>
         <div class="tu-field" id="novSus"><label for="novUntil">Suspended until</label><input type="date" name="until_date" id="novUntil" min="{{ $tuTom }}" value="{{ $tuDef }}"><p class="tu-hint">The truck can load again after this date. You can also lift it earlier with Reactivate.</p><p class="tu-err" id="novErr" hidden>Pick a date after today.</p></div>
@@ -1522,32 +1558,42 @@ suggestCompartmentSealEnd(true);
         <div class="tu-field"><label for="novReason">Violation details (optional)</label><textarea name="reason" id="novReason" maxlength="255" placeholder="What happened during loading?"></textarea></div></div>
        <div class="tu-btnrow"><button type="button" class="tu-btn ghost lg tu-close">Cancel</button><button type="submit" class="tu-btn danger lg">Issue NOV</button></div></form>
       <form method="post" id="reactForm" hidden><input type="hidden" name="csrf" value="{{ $csrf }}"><input type="hidden" name="action" value="truck_reactivate"><input type="hidden" name="truck_key" class="tu-key">
-       <h2>Reactivate truck</h2><p class="who" id="reactWho"></p><p style="margin:0" id="reactText"></p>
+       <h2>Reactivate truck</h2><p class="who" id="reactWho"></p><div class="tu-stack" id="reactList"></div><p class="tu-err" id="reactErr" hidden>Choose what to reactivate.</p><p class="tu-hint" style="margin-top:10px">Reactivating returns it to Active so it can load and receive top ups again.</p>
        <div class="tu-btnrow"><button type="button" class="tu-btn ghost lg tu-close">Cancel</button><button type="submit" class="tu-btn lg">Reactivate</button></div></form>
      </div></div>
      <script>
      (function(){var ov=document.getElementById('tuOverlay'),nf=document.getElementById('novForm'),rf=document.getElementById('reactForm');if(!ov){return;}
       function close(){ov.hidden=true;nf.hidden=true;rf.hidden=true;}
       function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+      function drvOn(){return document.getElementById('novDriverOn').checked;}
+      function drvMode(){var on=drvOn(),sel=document.getElementById('novDriver');document.getElementById('novDrvBox').hidden=!on;sel.disabled=!on;sel.required=on;}
       function mode(){var sus=nf.querySelector('input[name=nov_type]:checked').value==='SUSPENDED';document.getElementById('novSus').hidden=!sus;document.getElementById('novBan').hidden=sus;document.getElementById('novUntil').disabled=!sus;}
       document.querySelectorAll('.tu-act').forEach(function(b){b.addEventListener('click',function(){
        ov.querySelectorAll('.tu-key').forEach(function(k){k.value=b.dataset.key;});
-       if(b.dataset.act==='nov'){document.getElementById('novWho').innerHTML='Truck <b>'+esc(b.dataset.plate)+'</b> &middot; '+esc(b.dataset.driver)+' &middot; '+esc(b.dataset.hauler);
+       if(b.dataset.act==='nov'){document.getElementById('novWho').innerHTML='Truck <b>'+esc(b.dataset.plate)+'</b> &middot; '+esc(b.dataset.hauler);
+        var ds=JSON.parse(b.dataset.drivers||'[]'),sel=document.getElementById('novDriver');
+        sel.innerHTML=ds.map(function(d){return '<option value="'+esc(d.key)+'"'+(d.key===b.dataset.default?' selected':'')+'>'+esc(d.name||'(no driver)')+(d.state!=='ACTIVE'?' - '+esc(d.state):'')+'</option>';}).join('');
+        document.getElementById('novTruck').checked=true;document.getElementById('novDriverOn').checked=false;document.getElementById('novTgtErr').hidden=true;drvMode();
         nf.querySelector('input[name=nov_type][value=SUSPENDED]').checked=true;document.getElementById('novReason').value='';document.getElementById('novUntil').value={!! json_encode($tuDef) !!};document.getElementById('novErr').hidden=true;mode();
         rf.hidden=true;nf.hidden=false;ov.hidden=false;document.getElementById('novUntil').focus();}
-       else{var was=b.dataset.state==='BANNED'?'banned with no end date':'suspended until '+b.dataset.until;
-        document.getElementById('reactWho').innerHTML='Truck <b>'+esc(b.dataset.plate)+'</b> &middot; '+esc(b.dataset.driver);
-        document.getElementById('reactText').textContent='This truck is currently '+was+'.'+(b.dataset.reason?' Reason on file: '+b.dataset.reason+'.':'')+' Reactivating returns it to Active so it can load and receive top ups again.';
+       else{var sl=JSON.parse(b.dataset.sanctions||'[]');
+        document.getElementById('reactWho').innerHTML='Truck <b>'+esc(b.dataset.plate)+'</b>';
+        document.getElementById('reactList').innerHTML=sl.map(function(x){var was=x.state==='BANNED'?'banned with no end date':'suspended until '+x.until;return '<label class="tu-choice"><input type="checkbox" name="lift[]" value="'+esc(x.value)+'" checked><div><b>'+esc(x.label)+'</b><span>Currently '+esc(was)+'.'+(x.reason?' Reason on file: '+esc(x.reason)+'.':'')+'</span></div></label>';}).join('');
+        document.getElementById('reactErr').hidden=true;
         nf.hidden=true;rf.hidden=false;ov.hidden=false;rf.querySelector('.tu-btn:not(.ghost)').focus();}});});
       nf.querySelectorAll('input[name=nov_type]').forEach(function(r){r.addEventListener('change',mode);});
+      document.getElementById('novDriverOn').addEventListener('change',drvMode);
       ov.querySelectorAll('.tu-close').forEach(function(b){b.addEventListener('click',close);});
       ov.addEventListener('click',function(e){if(e.target===ov){close();}});
       document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!ov.hidden){close();}});
       nf.addEventListener('keydown',function(e){if(e.key==='Enter'&&e.target.tagName!=='TEXTAREA'&&e.target.tagName!=='BUTTON'){e.preventDefault();}});
       nf.addEventListener('submit',function(e){var t=nf.querySelector('input[name=nov_type]:checked').value,u=document.getElementById('novUntil').value;
+       if(!document.getElementById('novTruck').checked&&!drvOn()){e.preventDefault();document.getElementById('novTgtErr').hidden=false;return;}
+       document.getElementById('novTgtErr').hidden=true;
        if(t==='SUSPENDED'&&(!u||u<={!! json_encode($tuToday) !!})){e.preventDefault();document.getElementById('novErr').hidden=false;document.getElementById('novUntil').focus();return;}
-       if(!confirm(t==='BANNED'?'Ban this truck? It stays banned until someone reactivates it.':'Suspend this truck until '+u+'?')){e.preventDefault();}});
-      rf.addEventListener('submit',function(e){if(!confirm('Reactivate this truck now? It will be allowed to load again.')){e.preventDefault();}});
+       var tg=[];if(document.getElementById('novTruck').checked){tg.push('this truck');}if(drvOn()){var so=document.getElementById('novDriver');tg.push('driver '+so.options[so.selectedIndex].text.trim());}
+       if(!confirm(t==='BANNED'?'Ban '+tg.join(' and ')+'? It stays banned until someone reactivates it.':'Suspend '+tg.join(' and ')+' until '+u+'?')){e.preventDefault();}});
+      rf.addEventListener('submit',function(e){if(!rf.querySelector('input[name="lift[]"]:checked')){e.preventDefault();document.getElementById('reactErr').hidden=false;return;}if(!confirm('Reactivate the selected item(s) now? They will be allowed to load again.')){e.preventDefault();}});
      })();
      </script>
      @endif
@@ -1564,7 +1610,7 @@ suggestCompartmentSealEnd(true);
        <div><label>Account Name <span class="ltq" style="color:#b91c1c">*</span></label><input name="account" value="{{ $tr['account'] }}" required maxlength="80" placeholder="Account name"></div>
        <div><label>Hauler Name <span class="ltq" style="color:#b91c1c">*</span></label><input name="hauler" value="{{ $tr['hauler'] }}" required maxlength="80" placeholder="Hauler name"></div>
        <div><label>Hauler Address <span style="color:#b91c1c">*</span></label><input name="hauler_address" value="{{ $tr['hauler_address'] ?? '' }}" required maxlength="150" placeholder="Hauler address"></div>
-       <div class="lt-driver-list" style="grid-column:1/-1"><label>Driver Name(s) <span class="ltq" style="color:#b91c1c">*</span></label><div id="ltDriverFields"><div class="lt-driver-row"><input name="driver[]" value="{{ $tr['driver'] }}" maxlength="80" placeholder="Driver name" required></div></div><button type="button" class="lt-btn g" id="ltAddDriver">+ ADD DRIVER</button><small style="display:block;color:#64748b;margin-top:5px">Add every driver who may use this plate number. Driver names can change while the truck plate stays the same. Select the actual driver when creating each loading ticket.</small></div>
+       <div class="lt-driver-list" style="grid-column:1/-1"><label>Driver Name(s) <span class="ltq" style="color:#b91c1c">*</span></label><div id="ltDriverFields"><div class="lt-driver-row"><input name="driver[]" value="{{ $tr['driver'] }}" maxlength="80" placeholder="Driver name" required><input type="hidden" name="driver_orig[]" value="{{ $edit }}"></div>@if ($edit !== '')@foreach ($trucks as $dk5 => $dx5)@if ($dk5 !== $edit && lt_plate($dx5['plate']) === lt_plate($tr['plate']))<div class="lt-driver-row" style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><input name="driver[]" value="{{ $dx5['driver'] }}" maxlength="80" placeholder="Driver name" style="width:280px;max-width:100%;min-width:0;flex:0 1 280px"><input type="hidden" name="driver_orig[]" value="{{ $dk5 }}"><button type="button" class="lt-btn r" onclick="this.closest('.lt-driver-row').remove()">REMOVE</button></div>@endif @endforeach @endif</div><button type="button" class="lt-btn g" id="ltAddDriver">+ ADD DRIVER</button><small style="display:block;color:#64748b;margin-top:5px">Add every driver who may use this plate number. Driver names can change while the truck plate stays the same. Select the actual driver when creating each loading ticket.</small></div>
        <div><label>Seals <span class="ltq" style="color:#b91c1c">*</span></label><input name="seals" value="{{ $tr['seals'] }}" inputmode="numeric" maxlength="6" required placeholder="Seals"></div>
        <div><label>Number of Compartments <span class="ltq" style="color:#b91c1c">*</span></label><select name="n" id="tn"><?php for ($i = 1; $i <= 12; $i++) { echo '<option' . ($i === (int)$tr['n'] ? ' selected' : '') . '>' . $i . '</option>'; } ?></select></div>
        <div><label>Status</label><select name="status"><option{!! $tr['status'] === 'ACTIVE' ? ' selected' : '' !!}>ACTIVE</option><option{!! $tr['status'] === 'INACTIVE' ? ' selected' : '' !!}>INACTIVE</option></select></div>
@@ -1585,14 +1631,14 @@ suggestCompartmentSealEnd(true);
       @endforeach
       </div>
       <button class="lt-btn" id="ltSaveBtn">SAVE</button> <a class="lt-btn g" href="{{ $self }}?tab=trucks">CANCEL</a></form>
-     <script>(function(){var list=document.getElementById('ltDriverFields'),add=document.getElementById('ltAddDriver');if(list&&add){add.addEventListener('click',function(){var row=document.createElement('div');row.className='lt-driver-row';row.style.cssText='display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap';var input=document.createElement('input');input.name='driver[]';input.maxLength=80;input.placeholder='Additional driver name (optional)';input.style.cssText='width:280px;max-width:100%;min-width:0;flex:0 1 280px';var rm=document.createElement('button');rm.type='button';rm.className='lt-btn r';rm.textContent='REMOVE';rm.addEventListener('click',function(){row.remove()});row.appendChild(input);row.appendChild(rm);list.appendChild(row);input.focus()})}var b=document.getElementById('ltSaveBtn');if(!b||!b.form){return;}var t=0;function reset(){clearTimeout(t);b.classList.remove('is-loading');b.disabled=false;b.textContent='SAVE';}b.form.addEventListener('submit',function(){setTimeout(function(){b.classList.add('is-loading');b.textContent='SAVING...';b.disabled=true;},0);t=setTimeout(reset,15000);});window.addEventListener('pageshow',reset);})();</script>
+     <script>(function(){var list=document.getElementById('ltDriverFields'),add=document.getElementById('ltAddDriver');if(list&&add){add.addEventListener('click',function(){var row=document.createElement('div');row.className='lt-driver-row';row.style.cssText='display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap';var input=document.createElement('input');input.name='driver[]';input.maxLength=80;input.placeholder='Additional driver name (optional)';input.style.cssText='width:280px;max-width:100%;min-width:0;flex:0 1 280px';var rm=document.createElement('button');rm.type='button';rm.className='lt-btn r';rm.textContent='REMOVE';rm.addEventListener('click',function(){row.remove()});var ho=document.createElement('input');ho.type='hidden';ho.name='driver_orig[]';ho.value='';row.appendChild(input);row.appendChild(ho);row.appendChild(rm);list.appendChild(row);input.focus()})}var b=document.getElementById('ltSaveBtn');if(!b||!b.form){return;}var t=0;function reset(){clearTimeout(t);b.classList.remove('is-loading');b.disabled=false;b.textContent='SAVE';}b.form.addEventListener('submit',function(){setTimeout(function(){b.classList.add('is-loading');b.textContent='SAVING...';b.disabled=true;},0);t=setTimeout(reset,15000);});window.addEventListener('pageshow',reset);})();</script>
      <script>(function(){var n=document.getElementById('tn'),c=document.querySelectorAll('.tc');function u(){var s=0,k=parseInt(n.value,10);c.forEach(function(e){var on=parseInt(e.getAttribute('data-i'),10)<=k;e.disabled=!on;e.required=on;var q=e.parentNode.querySelector('.ltq');if(q){q.style.visibility=on?'visible':'hidden';}if(on){s+=parseInt(e.value,10)||0;}});document.getElementById('tsum').textContent=s.toLocaleString('en-US');}n.addEventListener('change',u);c.forEach(function(e){e.addEventListener('input',u);});u();})();</script>
      <script>(function(){var f=document.getElementById('ltTruckForm');if(!f){return;}
 function lbl(e){var l=e.closest('div')&&e.closest('div').querySelector('label');var t=l?l.textContent.replace('*','').replace(/\s+/g,' ').trim():'This field';if(e.name.indexOf('driver')===0){t='Driver Name';}return t;}
 f.querySelectorAll('input[required]').forEach(function(e){e.addEventListener('invalid',function(){e.setCustomValidity(lbl(e)+' is required.');});e.addEventListener('input',function(){e.setCustomValidity('');});});
 f.addEventListener('input',function(e){if(e.target&&e.target.name&&e.target.name.indexOf('driver')===0){e.target.setCustomValidity('');}});
 f.querySelectorAll('.lt-docfile').forEach(function(e){e.addEventListener('change',function(){if(e.files[0]&&e.files[0].size>5242880){alert('The file must be 5 MB or smaller.');e.value='';}});});})();</script>
-     <?php } ?>@elseif ($show !== '' && isset($trucks[$show]))<?php $tr = $trucks[$show]; ?>
+     <?php } ?>@elseif ($show !== '' && isset($trucks[$show]))<?php $tr = $trucks[$show]; $tkPlateDrivers = []; foreach ($trucks as $tx5) { if (lt_plate($tx5['plate']) === lt_plate($tr['plate']) && trim((string)$tx5['driver']) !== '') { $tkPlateDrivers[] = (string)$tx5['driver']; } } ?>
      <div class="lt-truck-heading">
       <span class="lt-truck-avatar" aria-hidden="true"><svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h11v10H3z"/><path d="M14 10h4l3 3v4h-7z"/><circle cx="7.5" cy="18" r="1.8"/><circle cx="17.5" cy="18" r="1.8"/></svg></span>
       <div><h3>TRUCK {{ $tr['plate'] }}</h3><p class="lt-truck-subtitle">Vehicle profile and loading activity</p></div>
@@ -1602,7 +1648,7 @@ f.querySelectorAll('.lt-docfile').forEach(function(e){e.addEventListener('change
       <div class="lt-truck-fact"><span>Account</span><b>{{ $tr['account'] }}</b></div>
       <div class="lt-truck-fact"><span>Hauler</span><b>{{ $tr['hauler'] }}</b></div>
       <div class="lt-truck-fact"><span>Hauler Address</span><b>{{ ($tr['hauler_address'] ?? '') !== '' ? $tr['hauler_address'] : '-' }}</b></div>
-      <div class="lt-truck-fact"><span>Driver</span><b>{{ $tr['driver'] }}</b></div>
+      <div class="lt-truck-fact"><span>{{ count($tkPlateDrivers) > 1 ? 'Drivers' : 'Driver' }}</span><b>{!! implode('<br>', array_map('h', $tkPlateDrivers)) !!}</b></div>
       <div class="lt-truck-fact"><span>Seal Count</span><b>{{ $tr['seals'] !== '' ? $tr['seals'] : '-' }}</b></div>
       <div class="lt-truck-fact"><span>Truck Status</span><b><span class="lt-status-pill" style="{!! $tr['status'] === 'ACTIVE' ? 'background:#dcfce7;color:#166534' : 'background:#fee2e2;color:#991b1b' !!}">{{ $tr['status'] }}</span></b></div>
       <div class="lt-truck-fact"><span>Compartments</span><b>{!! (int)$tr['n'] !!}</b></div>
@@ -1617,7 +1663,7 @@ f.querySelectorAll('.lt-docfile').forEach(function(e){e.addEventListener('change
      <?php $tkPlate = lt_plate($tr['plate']); $tkDriver = lt_text($tr['driver'], 80); $tkRows = [];
         $sumP = ['R95' => 0, 'R91' => 0, 'ADO' => 0]; $sumAll = 0;
         foreach (lt_tickets_load() as $tx) {
-            if (lt_plate($tx['plate'] ?? '') !== $tkPlate || lt_text($tx['driver'] ?? '', 80) !== $tkDriver) { continue; }
+            if (lt_plate($tx['plate'] ?? '') !== $tkPlate) { continue; }
             $tkRows[] = $tx;
             foreach (['R95', 'R91', 'ADO'] as $pc) { $sumP[$pc] += (int)($tx['totals'][$pc] ?? 0); }
             $sumAll += (int)($tx['totals']['total'] ?? 0);
@@ -1651,12 +1697,16 @@ f.querySelectorAll('.lt-docfile').forEach(function(e){e.addEventListener('change
       <button type="button" class="lt-btn g" id="ltClear" data-active="{!! $sq !== '' ? '1' : '0' !!}" data-href="{{ $self }}?tab=trucks"{!! $sq === '' ? ' hidden' : '' !!}>&times; CLEAR</button></form>
       <?php if ($canAddTruck) { echo '<a class="lt-btn" href="' . h($self) . '?tab=trucks&new=1">ADD TRUCK</a>'; } ?></div><br>
      <div id="ltResults" class="lt-results{!! $sq !== '' ? ' lt-rise' : '' !!}" style="overflow-x:auto"><table class="lt-t"><tr><th>#</th><th>Plate Number</th><th>Account</th><th>Hauler</th><th>Driver</th><th>Compartments</th><th>Seals</th><th class="lt-total-volume">Total Volume</th><th>Status</th><th>Actions</th></tr>
-     <?php $cnt = 0; ?>@foreach ($trucks as $tr)<?php if ($sq !== '') {
+     <?php $cnt = 0; $tkGroups = []; foreach ($trucks as $tx4) { $tkGroups[lt_plate($tx4['plate'])][] = $tx4; } ?>@foreach ($tkGroups as $tkPk => $tkRowsG)<?php
+    $tr = $tkRowsG[0]; $tkDrv = []; $tkAct = null;
+    foreach ($tkRowsG as $tx4) { if (!isset($tkDrv[$tx4['key']])) { $tkDrv[$tx4['key']] = (string)$tx4['driver']; } if ($tkAct === null && $tx4['status'] === 'ACTIVE') { $tkAct = $tx4; } }
+    $tkStatus = $tkAct ? 'ACTIVE' : (string)$tr['status'];
+    if ($sq !== '') {
     $q = trim($sq);
 
     $plate  = (string)($tr['plate'] ?? '');
     $hauler = (string)($tr['hauler'] ?? '');
-    $driver = (string)($tr['driver'] ?? '');
+    $driver = implode(' ', $tkDrv);
 
     $plateCompact = str_replace(' ', '', $plate);
     $qCompact      = str_replace(' ', '', $q);
@@ -1671,8 +1721,8 @@ f.querySelectorAll('.lt-docfile').forEach(function(e){e.addEventListener('change
         continue;
     }
 } $cnt++; ?>
-      <tr><td>#{{ $cnt }}</td><td>{{ $tr['plate'] }}{!! lt_expiry_badge($tr) !!}</td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{{ $tr['driver'] }}</td><td>{{ $tr['n'] }}</td><td>{{ trim((string)($tr['seals'] ?? '')) !== '' ? $tr['seals'] : '-' }}</td>
-       <td class="lt-total-volume">{{ number_format(array_sum(lt_active($tr)), 0, '.', ',') . ' L' }}</td><td>{{ $tr['status'] }}</td>
+      <tr><td>#{{ $cnt }}</td><td>{{ $tr['plate'] }}{!! lt_expiry_badge($tr) !!}</td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{!! implode('<br>', array_map('h', array_filter($tkDrv, function ($d) { return $d !== ''; }))) !!}</td><td>{{ $tr['n'] }}</td><td>{{ trim((string)($tr['seals'] ?? '')) !== '' ? $tr['seals'] : '-' }}</td>
+       <td class="lt-total-volume">{{ number_format(array_sum(lt_active($tr)), 0, '.', ',') . ' L' }}</td><td>{{ $tkStatus }}</td>
        <td class="lt-actions">
         <a class="lt-btn g"
    href="{{ $self }}?tab=trucks&show={!! urlencode($tr['key']) !!}">
