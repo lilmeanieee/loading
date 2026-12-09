@@ -7,7 +7,7 @@ use Throwable;
 
 class AuthorityRequestsController extends LegacyController
 {
-    protected array $libs = ['common_lib', 'authority_lib'];
+    protected array $libs = ['common_lib', 'authority_lib', 'loading_ticket_lib'];
 
     public function index(Request $request)
     {

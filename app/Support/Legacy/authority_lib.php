@@ -85,18 +85,20 @@ function auth_lt(): void {
     if (!defined('LT_LIB_ONLY')) { define('LT_LIB_ONLY', true); }
     require_once __DIR__ . '/loading_ticket_lib.php';
 }
-/* Active registered trucks for a plate (one row per driver). Returns [matches, sawInactive]. */
+/* Registered trucks for a plate (one row per driver). Returns [matches, sawInactive].
+   A NOV (SUSPENDED / BANNED) only stops the LOADING TICKET, not the Authority to Withdraw: staff can still create it for such a truck.
+   Only a truck set INACTIVE in Truck Management is refused here. */
 function auth_trucks_for_plate(string $plate): array {
     auth_lt();
     $act = []; $inactive = false;
     foreach (lt_trucks_by_plate(lt_trucks_load(), $plate) as $t) {
-        if ($t['status'] === 'ACTIVE') { $act[] = $t; } else { $inactive = true; }
+        if (in_array($t['status'], ['ACTIVE', 'SUSPENDED', 'BANNED'], true)) { $act[] = $t; } else { $inactive = true; }
     }
     return [$act, $inactive];
 }
 function auth_registered_plates(): array {
     auth_lt(); $o = [];
-    foreach (lt_trucks_load() as $t) { if ($t['status'] === 'ACTIVE') { $o[lt_plate($t['plate'])] = true; } }
+    foreach (lt_trucks_load() as $t) { if (in_array($t['status'], ['ACTIVE', 'SUSPENDED', 'BANNED'], true)) { $o[lt_plate($t['plate'])] = true; } }
     $k = array_keys($o); sort($k); return $k;
 }
 function auth_code_from_name(string $n): ?string {

@@ -26,6 +26,7 @@ class TmrController extends LegacyController
             $tmrBoot = tmr2_boot();
             $tmrBoot['csrf'] = app_csrf();
             $tmrBoot['api'] = 'tmr_api.php';
+            $tmrBoot['import'] = 'tmr_import.php';
             return $this->page('tmr', ['tmrBoot' => $tmrBoot], 'TMR', 'tmr');
         });
     }
@@ -40,16 +41,38 @@ class TmrController extends LegacyController
             header('Cache-Control: no-store');
             $out = function (array $a, int $code = 200) { http_response_code($code); echo json_encode($a); pf_exit(); };
             if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') { $out(['ok' => false, 'error' => 'POST only.'], 405); }
+            if (empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) { $out(['ok' => false, 'error' => 'The attached files are larger than the server allows in one save (limit ' . ini_get('post_max_size') . '). Attach fewer or smaller files.'], 413); }
             if (!app_csrf_ok()) { $out(['ok' => false, 'error' => 'Session expired. Reload the page.'], 403); }
             $payload = json_decode((string)($_POST['payload'] ?? '{}'), true);
             if (!is_array($payload)) { $out(['ok' => false, 'error' => 'Bad request.'], 400); }
+            tmr_files_init();      /* the attachments table is created / updated here, before any TMR save opens its transaction */
             $user = (string)($_SESSION['user_id'] ?? '');
             try {
                 switch ((string)($_POST['action'] ?? '')) {
                     case 'add_entries':
+                        /* vessel receipt attachments: checked BEFORE the entry is saved, stored on disk after it is saved */
+                        [$attFiles, $attErr] = tmr_files_validate('files');
+                        if ($attErr !== null) { $out(['ok' => false, 'error' => $attErr], 422); }
+                        $attId = '';
+                        foreach ((array)($payload['entries'] ?? []) as $ent) { if (is_array($ent) && ($ent['type'] ?? '') === 'receipt') { $attId = (string)($ent['id'] ?? ''); break; } }
+                        if ($attFiles && $attId === '') { $out(['ok' => false, 'error' => 'Files can only be attached to a vessel receipt.'], 422); }
                         $r = tmr2_add_entries((array)($payload['entries'] ?? []), $user);
-                        if ($r['ok']) { sec_audit('TMR_ENTRY_ADDED', 'SUCCESS', $user, ['target_type' => 'tmr', 'count' => count((array)$payload['entries'])]); }
+                        if ($r['ok']) {
+                            sec_audit('TMR_ENTRY_ADDED', 'SUCCESS', $user, ['target_type' => 'tmr', 'count' => count((array)$payload['entries'])]);
+                            if ($attFiles) {
+                                $q = pafuel_db()->prepare("SELECT event_id FROM tmr_event WHERE ext_key = ? AND type_code = 'receipt' AND voided_at IS NULL LIMIT 1");
+                                $q->execute([$attId]); $eid = (int)$q->fetchColumn();
+                                $ferr = $eid > 0 ? tmr_files_attach($eid, $attFiles, $user) : 'The vessel receipt could not be found.';
+                                if ($ferr !== null) { $r['warn'] = trim(($r['warn'] ?? '') . ' The vessel receipt was saved, but its files were not: ' . $ferr); }
+                                else { sec_audit('TMR_FILES_ADDED', 'SUCCESS', $user, ['target_type' => 'tmr', 'count' => count($attFiles)]); }
+                            }
+                        }
                         $out($r, $r['ok'] ? 200 : 422);
+                        break;
+                    case 'start_from_planner':
+                        $r = tmr2_start_from_planner($user);
+                        if ($r['ok']) { sec_audit('TMR_STARTED_FROM_PLANNER', 'SUCCESS', $user, ['target_type' => 'tmr', 'count' => count($r['started'])]); }
+                        $out($r, $r['ok'] ? 200 : 500);
                         break;
                     case 'set_note':
                         tmr2_set_note((string)($payload['key'] ?? ''), (string)($payload['value'] ?? ''), $user);
@@ -66,6 +89,60 @@ class TmrController extends LegacyController
                 error_log('PA FUEL TMR api: ' . $e->getMessage());
                 $out(['ok' => false, 'error' => 'Server error.'], 500);
             }
+        });
+    }
+
+    /* POST /tmr_import.php: upload the TMR import template (.xlsx). Every row is checked first; nothing is saved if any row is wrong. */
+    public function import(Request $request)
+    {
+        $this->boot();
+        require_once app_path('Support/Legacy/tmr_core.php');
+        require_once app_path('Support/Legacy/tmr_import.php');
+        return $this->run($request, function () use ($request) {
+            app_require_admin();
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: no-store');
+            $out = function (array $a, int $code = 200) { http_response_code($code); echo json_encode($a); pf_exit(); };
+            if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') { $out(['ok' => false, 'error' => 'POST only.'], 405); }
+            if (!app_csrf_ok()) { $out(['ok' => false, 'error' => 'Session expired. Reload the page.'], 403); }
+            $f = $_FILES['file'] ?? null;
+            if (!is_array($f) || is_array($f['name'] ?? null) || (int)($f['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) { $out(['ok' => false, 'error' => 'Choose the Excel file (.xlsx) to upload.'], 422); }
+            if ((int)$f['error'] !== UPLOAD_ERR_OK) { $out(['ok' => false, 'error' => 'The file could not be uploaded (error ' . (int)$f['error'] . '). Maximum size is 5 MB.'], 422); }
+            $tmp = (string)($f['tmp_name'] ?? ''); $size = (int)($f['size'] ?? 0);
+            if (!is_uploaded_file($tmp)) { $out(['ok' => false, 'error' => 'Invalid upload.'], 422); }
+            if ($size < 1 || $size > TMR_IMPORT_MAX_BYTES) { $out(['ok' => false, 'error' => 'The file must be between 1 byte and 5 MB.'], 422); }
+            if (strtolower(pathinfo((string)($f['name'] ?? ''), PATHINFO_EXTENSION)) !== 'xlsx') { $out(['ok' => false, 'error' => 'Only .xlsx files are accepted. Use the TMR import template.'], 422); }
+            $fh = fopen($tmp, 'rb'); $head = $fh ? (string)fread($fh, 4) : ''; if ($fh) { fclose($fh); }
+            if (substr($head, 0, 2) !== 'PK') { $out(['ok' => false, 'error' => 'This is not a valid .xlsx file.'], 422); }
+            $user = (string)($_SESSION['user_id'] ?? '');
+            try {
+                $r = tmr_import_run($tmp, $user);
+                if (!empty($r['ok']) && (int)($r['processed'] ?? 0) > 0) { sec_audit('TMR_EXCEL_IMPORT', 'SUCCESS', $user, ['target_type' => 'tmr', 'count' => (int)($r['processed'] ?? 0)]); }
+                elseif (!empty($r['partial'])) { sec_audit('TMR_EXCEL_IMPORT', 'PARTIAL', $user, ['target_type' => 'tmr', 'count' => (int)($r['processed'] ?? 0)]); }
+                $out($r, !empty($r['ok']) ? 200 : 422);
+            } catch (\PfExit $e) {
+                throw $e;
+            } catch (\InvalidArgumentException | \RuntimeException $e) {
+                $out(['ok' => false, 'error' => $e->getMessage()], 422);
+            } catch (\Throwable $e) {
+                error_log('PA FUEL TMR import: ' . $e->getMessage());
+                $out(['ok' => false, 'error' => 'Server error while importing.'], 500);
+            }
+        });
+    }
+
+    /* GET /tmr_file.php?id=<file id>: opens one attachment of a vessel receipt (login + role checked; never a public path). */
+    public function file(Request $request)
+    {
+        $this->boot();
+        require_once app_path('Support/Legacy/tmr_core.php');
+        return $this->run($request, function () use ($request) {
+            app_require_admin();
+            $id = (int)($_GET['id'] ?? 0);
+            if ($id < 1 || !tmr_files_stream($id)) {
+                http_response_code(404); header('Content-Type: text/plain; charset=utf-8'); echo 'File not found.';
+            }
+            pf_exit();
         });
     }
 }

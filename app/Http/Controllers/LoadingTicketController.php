@@ -231,16 +231,22 @@ class LoadingTicketController extends LegacyController
                         try {
                             if ($a === 'topup_record') {
                                 if (!(lt_can_manage() || app_is_admin() || app_is_operator())) { lt_flash('You are not authorized to record a top up.', 'err'); lt_redirect($tuBack); }
-                            } elseif (!lt_can_manage()) { lt_flash('Only an Administrator can issue a NOV or reactivate a truck.', 'err'); lt_redirect($tuBack); }
+                            } elseif (!lt_can_nov()) { lt_flash('Only an Administrator or Operator can issue a NOV or reactivate a truck.', 'err'); lt_redirect($tuBack); }
 
                             if ($a === 'topup_record') {
-                                if ($tuTruck['status'] !== 'ACTIVE') { lt_flash('Truck ' . $tuPlate . ' ' . lt_block_reason($tuTruck) . ' Top ups cannot be recorded.', 'err'); lt_redirect($tuBack); }
+                                /* The driver is required: the dropdown posts the key of the chosen driver of this plate. */
+                                $tuDrvKey = (string)($_POST['driver_key'] ?? '');
+                                if ($tuDrvKey === '') { lt_flash('Select the driver for this top up.', 'err'); lt_redirect($tuBack); }
+                                if (!isset($tuTrucks[$tuDrvKey]) || lt_plate($tuTrucks[$tuDrvKey]['plate']) !== $tuPlate) { lt_flash('The selected driver does not belong to truck ' . $tuPlate . '.', 'err'); lt_redirect($tuBack); }
+                                $tuTruck = $tuTrucks[$tuDrvKey];
+                                if ($tuTruck['status'] !== 'ACTIVE') { lt_flash('Truck ' . $tuPlate . ' / ' . $tuTruck['driver'] . ' ' . lt_block_reason($tuTruck) . ' Top ups cannot be recorded.', 'err'); lt_redirect($tuBack); }
                                 $tuIn = (isset($_POST['topup']) && is_array($_POST['topup'])) ? $_POST['topup'] : [];
                                 $tuCaps = lt_active($tuTruck); $tuRows = []; $tuErr = '';
                                 foreach ($tuIn as $cn => $cv) {
                                     $cv = trim((string)$cv); if ($cv === '' || preg_match('/^0+$/', $cv)) { continue; }
                                     if (!isset($tuCaps[(int)$cn])) { $tuErr = 'Compartment ' . (int)$cn . ' does not exist on this truck.'; break; }
                                     if (!preg_match('/^\d{1,5}$/', $cv)) { $tuErr = 'Top up for compartment ' . (int)$cn . ' must be a whole number of liters (1 - 99,999).'; break; }
+                                    if ((int)$cv > (int)$tuCaps[(int)$cn]) { $tuErr = 'Top up for compartment ' . (int)$cn . ' cannot be more than its capacity (' . number_format((int)$tuCaps[(int)$cn]) . ' L).'; break; }
                                     $tuRows[(int)$cn] = (int)$cv;
                                 }
                                 if ($tuErr === '' && !$tuRows) { $tuErr = 'Enter the top up liters for at least one compartment.'; }
@@ -252,19 +258,53 @@ class LoadingTicketController extends LegacyController
                             } elseif ($a === 'truck_nov') {
                                 $tuType = strtoupper(trim((string)($_POST['nov_type'] ?? '')));
                                 if (!in_array($tuType, ['SUSPENDED', 'BANNED'], true)) { lt_flash('Choose whether the truck is suspended or banned.', 'err'); lt_redirect($tuBack); }
+                                /* Apply to the truck, the driver, or both. The driver is the one picked in the dropdown (a driver of this plate). */
+                                $tuOnTruck = !empty($_POST['nov_truck']); $tuOnDriver = !empty($_POST['nov_driver_on']);
+                                if (!$tuOnTruck && !$tuOnDriver) { lt_flash('Choose the truck, the driver, or both.', 'err'); lt_redirect($tuBack); }
+                                $tuDrvName = '';
+                                if ($tuOnDriver) {
+                                    $tuDk = (string)($_POST['nov_driver'] ?? '');
+                                    if ($tuDk === '' || !isset($tuTrucks[$tuDk]) || lt_plate($tuTrucks[$tuDk]['plate']) !== $tuPlate) { lt_flash('Select the driver for this NOV.', 'err'); lt_redirect($tuBack); }
+                                    $tuDrvName = trim((string)$tuTrucks[$tuDk]['driver']);
+                                    if ($tuDrvName === '') { lt_flash('This truck has no driver on file to sanction.', 'err'); lt_redirect($tuBack); }
+                                }
                                 $tuUntil = '';
                                 if ($tuType === 'SUSPENDED') {
                                     $tuUntil = lt_expiry_norm($_POST['until_date'] ?? '');
                                     if ($tuUntil === '') { lt_flash('Select the date the suspension will be lifted.', 'err'); lt_redirect($tuBack); }
                                     if ($tuUntil <= lt_now()->format('Y-m-d')) { lt_flash('The suspension must last until a date later than today.', 'err'); lt_redirect($tuBack); }
                                 }
-                                lt_sanction_apply($tuPlate, (string)$tuTruck['driver'], $tuType, $tuUntil, (string)($_POST['reason'] ?? ''), $tuUser);
-                                sec_audit($tuType === 'BANNED' ? 'TRUCK_BANNED' : 'TRUCK_SUSPENDED', 'SUCCESS', $tuUid, ['target_type' => 'truck', 'target_id' => $tuPlate]);
+                                $tuWhat = [];
+                                if ($tuOnTruck) {
+                                    lt_sanction_apply($tuPlate, (string)$tuTruck['driver'], $tuType, $tuUntil, (string)($_POST['reason'] ?? ''), $tuUser, 'TRUCK');
+                                    sec_audit($tuType === 'BANNED' ? 'TRUCK_BANNED' : 'TRUCK_SUSPENDED', 'SUCCESS', $tuUid, ['target_type' => 'truck', 'target_id' => $tuPlate]);
+                                    $tuWhat[] = 'truck ' . $tuPlate;
+                                }
+                                if ($tuOnDriver) {
+                                    lt_sanction_apply($tuPlate, $tuDrvName, $tuType, $tuUntil, (string)($_POST['reason'] ?? ''), $tuUser, 'DRIVER');
+                                    sec_audit($tuType === 'BANNED' ? 'DRIVER_BANNED' : 'DRIVER_SUSPENDED', 'SUCCESS', $tuUid, ['target_type' => 'driver', 'target_id' => $tuDrvName]);
+                                    $tuWhat[] = 'driver ' . $tuDrvName;
+                                }
+                                $tuWhatTxt = implode(' and ', $tuWhat);
                                 lt_flash($tuType === 'BANNED'
-                                    ? 'NOV issued: truck ' . $tuPlate . ' is now BANNED. It can be reactivated at any time.'
-                                    : 'NOV issued: truck ' . $tuPlate . ' is SUSPENDED until ' . date('M j, Y', strtotime($tuUntil)) . '.');
+                                    ? 'NOV issued: ' . $tuWhatTxt . ' ' . (count($tuWhat) > 1 ? 'are' : 'is') . ' now BANNED. It can be reactivated at any time.'
+                                    : 'NOV issued: ' . $tuWhatTxt . ' ' . (count($tuWhat) > 1 ? 'are' : 'is') . ' SUSPENDED until ' . date('M j, Y', strtotime($tuUntil)) . '.');
                             } else {
-                                if (lt_sanction_lift($tuPlate, $tuUser)) { sec_audit('TRUCK_REACTIVATED', 'SUCCESS', $tuUid, ['target_type' => 'truck', 'target_id' => $tuPlate]); lt_flash('Truck ' . $tuPlate . ' was reactivated.'); }
+                                /* lift[] = 'TRUCK' and / or 'DRIVER:<name>' (a driver of this plate) */
+                                $tuLift = (isset($_POST['lift']) && is_array($_POST['lift'])) ? $_POST['lift'] : ['TRUCK'];
+                                $tuPlateDrivers = [];
+                                foreach ($tuTrucks as $tuX) { if (lt_plate($tuX['plate']) === $tuPlate) { $tuPlateDrivers[strtoupper(trim((string)$tuX['driver']))] = trim((string)$tuX['driver']); } }
+                                $tuDone = [];
+                                foreach ($tuLift as $tuL) {
+                                    $tuL = (string)$tuL;
+                                    if ($tuL === 'TRUCK') {
+                                        if (lt_sanction_lift($tuPlate, $tuUser)) { sec_audit('TRUCK_REACTIVATED', 'SUCCESS', $tuUid, ['target_type' => 'truck', 'target_id' => $tuPlate]); $tuDone[] = 'Truck ' . $tuPlate; }
+                                    } elseif (strpos($tuL, 'DRIVER:') === 0) {
+                                        $tuDn = strtoupper(trim(substr($tuL, 7)));
+                                        if ($tuDn !== '' && isset($tuPlateDrivers[$tuDn]) && lt_sanction_lift($tuPlate, $tuUser, 'Reactivated', 'DRIVER', $tuPlateDrivers[$tuDn])) { sec_audit('DRIVER_REACTIVATED', 'SUCCESS', $tuUid, ['target_type' => 'driver', 'target_id' => $tuPlateDrivers[$tuDn]]); $tuDone[] = 'Driver ' . $tuPlateDrivers[$tuDn]; }
+                                    }
+                                }
+                                if ($tuDone) { lt_flash(implode(' and ', $tuDone) . ' ' . (count($tuDone) > 1 ? 'were' : 'was') . ' reactivated.'); }
                                 else { lt_flash('Truck ' . $tuPlate . ' has no active suspension or ban.', 'err'); }
                             }
                         } catch (Throwable $e) { if ($e instanceof \PfExit) { throw $e; } error_log('[PA FUEL top up / NOV] ' . $e->getMessage()); lt_flash('Could not save. Please try again or contact the administrator.', 'err'); }
@@ -361,6 +401,10 @@ class LoadingTicketController extends LegacyController
                         $drivers = [];
                         foreach ($driverInput as $driverValue) { $cleanDriver = lt_text($driverValue, 80); if ($cleanDriver !== '' && !in_array(strtolower($cleanDriver), array_map('strtolower', $drivers), true)) { $drivers[] = $cleanDriver; } }
                         $driver = $drivers[0] ?? '';
+                        /* Editing: each driver input is paired with the key of the driver record it came from ('' = newly added). */
+                        $drvOrigIn = (isset($_POST['driver_orig']) && is_array($_POST['driver_orig'])) ? array_values($_POST['driver_orig']) : [];
+                        $drvPairs = []; $drvSeen = [];
+                        foreach (array_values($driverInput) as $di => $dv) { $cd = lt_text($dv, 80); if ($cd === '' || isset($drvSeen[strtolower($cd)])) { continue; } $drvSeen[strtolower($cd)] = 1; $drvPairs[] = [$cd, (string)($drvOrigIn[$di] ?? '')]; }
 
                         $n = (int)($_POST['n'] ?? 0);
 
@@ -485,7 +529,7 @@ class LoadingTicketController extends LegacyController
                         ];
 
                         try {
-                            $err = lt_locked(function () use ($orig, $row, $drivers, $docExp, $docUp) {
+                            $err = lt_locked(function () use ($orig, $row, $drivers, $docExp, $docUp, $drvPairs) {
 
                             $trucks = lt_trucks_load();
                             $before = $trucks;
@@ -506,7 +550,7 @@ class LoadingTicketController extends LegacyController
                             if ($orig !== '' && !isset($trucks[$orig])) {
                                 return 'Truck to edit was not found.';
                             }
-                            if ($orig !== '' && $newKey !== $orig && isset($trucks[$newKey])) {
+                            if ($orig === '' && isset($trucks[$newKey])) {
                                 return 'That plate number and driver combination already exists.';
                             }
                             /* Certificates: new upload replaces; "Remove" clears; otherwise the current file is kept. */
@@ -528,10 +572,32 @@ class LoadingTicketController extends LegacyController
                             $exps = []; foreach (array_keys(LT_TRUCK_DOCS) as $p) { if ($row[$p . '_expiry'] !== '') { $exps[] = $row[$p . '_expiry']; } }
                             $row['expiry'] = $exps ? min($exps) : '';
 
-                            if ($orig !== '') { unset($trucks[$orig]); }
-                            $row['key'] = $newKey;
-                            $trucks[$newKey] = $row;
-                            foreach (array_slice($drivers, 1) as $extraDriver) {
+                            if ($orig !== '') {
+                                /* Edit: the drivers typed in the form replace every driver record of this truck (plate). */
+                                $oldPlateE = lt_plate($oldRow['plate']); $oldKeysE = [];
+                                foreach ($trucks as $kE => $tE) { if (lt_plate($tE['plate']) === $oldPlateE) { $oldKeysE[$kE] = $tE; } }
+                                $usedE = []; foreach ($drvPairs as $pE) { if ($pE[1] !== '' && isset($oldKeysE[$pE[1]])) { $usedE[$pE[1]] = true; } }
+                                $plannedE = [];
+                                foreach ($drvPairs as $pE) {
+                                    $nkE = lt_plate($row['plate']) . '|' . strtoupper(lt_text($pE[0], 80));
+                                    if (isset($trucks[$nkE]) && !isset($oldKeysE[$nkE])) { $undo(); return 'Driver "' . $pE[0] . '" is already registered for that plate number.'; }
+                                    $plannedE[$nkE] = $pE[0];
+                                }
+                                $histE = lt_tickets_load(); $keepE = [];
+                                foreach ($oldKeysE as $kE => $tE) {
+                                    unset($trucks[$kE]);
+                                    if (isset($usedE[$kE])) { continue; }
+                                    /* A driver removed from the list: kept as INACTIVE when it already has loading ticket history. */
+                                    foreach ($histE as $hE) { if (lt_plate($hE['plate'] ?? '') === $oldPlateE && lt_text($hE['driver'] ?? '', 80) === lt_text($tE['driver'], 80)) { $nkK = lt_plate($row['plate']) . '|' . strtoupper(lt_text($tE['driver'], 80)); $keepE[$nkK] = array_merge($row, ['driver' => $tE['driver'], 'key' => $nkK, 'status' => 'INACTIVE']); break; } }
+                                }
+                                foreach ($plannedE as $nkE => $nmE) { $trucks[$nkE] = array_merge($row, ['driver' => $nmE, 'key' => $nkE]); }
+                                foreach ($keepE as $nkK => $rK) { if (!isset($trucks[$nkK])) { $trucks[$nkK] = $rK; } }
+                                $newKey = (string)array_key_first($plannedE);
+                            } else {
+                                $row['key'] = $newKey;
+                                $trucks[$newKey] = $row;
+                            }
+                            foreach ($orig !== '' ? [] : array_slice($drivers, 1) as $extraDriver) {
                                 $extraKey = lt_plate($row['plate']) . '|' . strtoupper(lt_text($extraDriver, 80));
                                 if (isset($trucks[$extraKey])) {
                                     $undo();
@@ -550,6 +616,11 @@ class LoadingTicketController extends LegacyController
                             }
                             lt_trucks_save($trucks);
                             lt_truck_docs_gc($before, $trucks);
+                            if ($orig !== '' && !empty($oldRow['plate']) && lt_plate($oldRow['plate']) !== lt_plate($row['plate'])) {
+                                $stillUsed = false;
+                                foreach ($trucks as $t0) { if (lt_plate($t0['plate']) === lt_plate($oldRow['plate'])) { $stillUsed = true; break; } }
+                                if (!$stillUsed) { lt_truck_plate_renamed((string)$oldRow['plate'], (string)$row['plate']); }   /* the NOV and the top up history follow the truck to its new plate */
+                            }
 
                             return null;
                             });
@@ -579,36 +650,19 @@ class LoadingTicketController extends LegacyController
                                 return 'Truck not found.';
                             }
 
-                            $truck = $trucks[$truckKey];
-
-                            $plate  = lt_plate($truck['plate']);
-                            $driver = lt_text($truck['driver'], 80);
-
-                            foreach (lt_tickets_load() as $t) {
-
-                                if (
-                                    lt_plate($t['plate'] ?? '') === $plate &&
-                                    lt_text($t['driver'] ?? '', 80) === $driver
-                                ) {
-
-                                    $trucks[$truckKey]['status'] = 'INACTIVE';
-
-                                    lt_trucks_save($trucks);
-
-                                    return
-                                        'Truck ' . $plate .
-                                        ' / ' . $driver .
-                                        ' has loading ticket history, so it was set to INACTIVE instead of deleted.';
-                                }
+                            /* Delete works on the whole truck (plate): a driver with loading ticket history is set to INACTIVE instead of being deleted. */
+                            $plate = lt_plate($trucks[$truckKey]['plate']);
+                            $histD = lt_tickets_load(); $beforeDel = $trucks; $delD = []; $inaD = [];
+                            foreach ($trucks as $kD => $tD) {
+                                if (lt_plate($tD['plate']) !== $plate) { continue; }
+                                $dD = lt_text($tD['driver'], 80); $hasD = false;
+                                foreach ($histD as $hD) { if (lt_plate($hD['plate'] ?? '') === $plate && lt_text($hD['driver'] ?? '', 80) === $dD) { $hasD = true; break; } }
+                                if ($hasD) { $trucks[$kD]['status'] = 'INACTIVE'; $inaD[] = $dD; } else { unset($trucks[$kD]); $delD[] = $dD; }
                             }
-
-                            $beforeDel = $trucks;
-                            unset($trucks[$truckKey]);
-
                             lt_trucks_save($trucks);
-                            lt_truck_docs_gc($beforeDel, $trucks);
-
-                            return 'Truck ' . $plate . ' / ' . $driver . ' was deleted.';
+                            if ($delD) { lt_truck_docs_gc($beforeDel, $trucks); }
+                            if ($inaD) { return 'Truck ' . $plate . ' has loading ticket history for ' . implode(', ', $inaD) . ', so ' . (count($inaD) > 1 ? 'those drivers were' : 'that driver was') . ' set to INACTIVE instead of deleted.' . ($delD ? ' The other drivers were deleted.' : ''); }
+                            return 'Truck ' . $plate . ' was deleted.';
                         });
 
                         lt_flash($msg);
@@ -706,6 +760,7 @@ class LoadingTicketController extends LegacyController
                 $flash = $_SESSION['lt_flash'] ?? null; unset($_SESSION['lt_flash']);
                 $self = basename(pf_self());
                 $canManage = lt_can_manage();
+                $canNov = lt_can_nov();            /* NOV + Reactivate buttons on the Top Up tab */
                 $canAddTruck = lt_can_manage() || app_is_operator();
                 $csrf = lt_csrf();
 

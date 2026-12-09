@@ -113,8 +113,9 @@
      3. STORE  (server copy: loaded once, every save is sent to tmr_api.php)
      ===================================================================== */
   const DATA = makeDemo();
-  const api = async (action, payload) => {
+  const api = async (action, payload, files) => {
     const fd = new FormData(); fd.append('csrf', BOOT.csrf); fd.append('action', action); fd.append('payload', JSON.stringify(payload || {}));
+    (files || []).forEach((f) => fd.append('files[]', f, f.name));
     const r = await fetch(BOOT.api, { method: 'POST', body: fd, credentials: 'same-origin', headers: { Accept: 'application/json' } });
     let j = null; try { j = await r.json(); } catch (e) { /* not json */ }
     if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('Request failed (' + r.status + ')'));
@@ -131,9 +132,9 @@
     ticketEvents() { return DATA.events.filter((e) => e.source === 'ticket'); },
     tickets() { const m = new Map(); this.ticketEvents().forEach((e) => { if (!m.has(e.ticket)) m.set(e.ticket, { no: e.ticket, date: e.date, tank: e.tank, volume: e.volume, customer: e.customer, plate: e.plate }); }); return [...m.values()]; },
     events() { return DATA.events; },
-    addEntries(list) {
+    addEntries(list, files) {
       DATA.events.push(...list); this.notify();
-      api('add_entries', { entries: list }).then((j) => { if (j.warn) toast(j.warn); }).catch((err) => {
+      api('add_entries', { entries: list }, files).then((j) => { if (j.warn) toast(j.warn); }).catch((err) => {
         list.forEach((x) => { const i = DATA.events.indexOf(x); if (i >= 0) DATA.events.splice(i, 1); });
         toast('NOT saved: ' + err.message); route();
       });
@@ -203,9 +204,10 @@
     const issues = L.map((l) => ({ l, s: tankStatus(l.summary, meta) })).filter((x) => x.s.key !== 'ok');
     const tk = store.tickets().filter((t) => t.date === today && !voided.has(t.no)), litres = store.ticketEvents().filter((e) => e.date === today && !voided.has(e.ticket) && e.role !== 'blend').reduce((a, e) => a + e.volume, 0);
     const shown = new Set(L.map((l) => l.tank.no)), done = new Set(store.events().filter((e) => e.type === 'sounding' && e.date === today && shown.has(e.tank)).map((e) => e.tank)).size;
+    const idle = ledgers().filter((l) => !store.events().some((e) => e.tank === l.tank.no)).length;      /* tanks with no entry yet */
     main().innerHTML = `
     <div class="pagehead"><div><h1>Overview</h1><span class="muted">${esc(meta.company)} · ${esc(meta.period)} · report as of ${esc(meta.reportDate)} </span></div>
-      <div class="actions" style="margin:0"><button class="btn primary" type="button" data-open="sounding">+ Daily sounding</button><button class="btn" type="button" data-open="receipt">+ Tank movement</button></div></div>
+      <div class="actions" style="margin:0"><button class="btn primary" type="button" data-open="sounding">+ Daily sounding</button> <button class="btn" type="button" data-open="receipt">+ Tank movement</button> <button class="btn" type="button" data-xlimport="1" title="Upload the TMR import template (.xlsx) with the real soundings and tank movements">Upload Excel</button> <a class="btn" href="assets/TMR_Import_Template.xlsx" download>Download template</a>${idle ? `<button class="btn" type="button" data-fromplanner="1" title="Give every tank that has no entry yet an opening balance equal to its Current Volume in Fuel Tank Loading">Start from Fuel Tank Loading (${idle} tanks)</button>` : ''}</div></div>
     
     <div class="stats">
       <div><span>Dispatches today</span><b>${tk.length}</b><small>tickets on ${esc(today)}</small></div>
@@ -213,7 +215,6 @@
       <div><span>Soundings today</span><b>${done}/${L.length}</b><small><a href="#tmr-tanks">${done < L.length ? 'record the rest' : 'all done'}</a></small></div>
       <div><span>Tanks to check</span><b class="${issues.length ? 'loss' : ''}">${issues.length}</b><small>gain/loss over ±${meta.glLimitPct}% or no reading</small></div>
     </div>
-    ${dayWarn()}
     <h2>Stock by product</h2>
     <div class="mix" role="img" aria-label="Share of stock by product">${order.map((p) => `<i class="p-${p}" style="flex:${Math.max(totals[p].inventory, 1)}"></i>`).join('')}</div>
     <div class="legend">${order.map((p) => `<div class="p-${p}"><span>${productChip(p)}</span><b>${fmt0(totals[p].inventory)} L</b><small class="${glClass(totals[p].gl)}">GL ${fmtSigned(totals[p].gl)} L (${fmtPct(totals[p].glPct)})</small></div>`).join('')}
@@ -249,8 +250,10 @@
     else if (x.kind === 'receipt') bits.push([e.vessel, e.voyage, e.supplier].filter(Boolean).join(' · ') || 'Receipt', ...(e.qtyBefore != null ? [`before ${fmt0(e.qtyBefore)} L`, `remaining ${fmt0(e.qtyRemain)} L`, `discharged ${fmt0(e.qtyDischarge)} L`] : []), ...[['ETRD', e.etrd], ['WC', e.wcBir], ['DR', e.drBir], ['RR', e.rr]].filter((p) => p[1]).map((p) => p.join(' ')));
     else if (x.kind === 'pigging' || x.kind === 'other') bits.push(e.label || 'CARGOLINE PIGGING');
     else bits.push((e.label && !e.pair ? e.label : `Tank ${e.type === 'transfer_out' ? e.tank + ' → Tank ' + e.pair : e.pair + ' → Tank ' + e.tank}`) + (e.openVol != null ? ` · opening ${fmt0(e.openVol)} L · closing ${fmt0(e.closeVol)} L` : ''));
-    return bits.map(esc).join(' · ');
+    return bits.map(esc).join(' · ') + fileLinks(e);
   }
+  const fileSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  const fileLinks = (e) => (e.files && e.files.length ? `<div class="att-links">${e.files.map((f) => `<a href="tmr_file.php?id=${f.id}" target="_blank" rel="noopener" title="${esc(f.name)} (${fileSize(f.size)})">&#128206; ${esc(f.name)}</a>`).join(' ')}</div>` : '');
   function logTable(rows, compact) {
     if (!rows.length) return '<div class="empty">Nothing matches. Clear a filter or search for something else.</div>';
     return `<div class="tablewrap" ${compact ? '' : 'style="max-height:none"'}><table><thead><tr><th>Date</th><th>Time</th><th>Type</th><th>Tank</th><th>Particulars</th>${compact ? '' : '<th>Ticket</th><th>Customer</th><th>Plate</th><th>Driver</th><th>Authority / SO</th><th>Gantry</th><th>DR</th>'}<th class="num">AIR (L)</th><th class="num">15°C (L)</th>${compact ? '' : '<th class="num">Gain / (loss) 15°C</th><th>Source</th>'}</tr></thead><tbody>
@@ -354,6 +357,7 @@
   const zoneWarn = (t, mm) => { const z = (t.zones || []).find((z) => mm >= z[0] && mm <= z[1]); return z ? `<div style="grid-column:1/-1" class="err">${fmt0(mm)} mm is inside Tank ${t.no}'s ${z[2]} (${fmt0(z[0])}–${fmt0(z[1])} mm). The certified table does not apply here. Re-check before saving.</div>` : ''; };
   /* ---------- helpers for the forms ---------- */
   const lastOf = (no, key) => { const evs = sortEvents(store.events().filter((e) => e.tank === no)); for (let i = evs.length - 1; i >= 0; i--) if (evs[i][key] != null) return evs[i]; return null; };
+
   /** Tank list with a search box: type "T5", "mogas" or "ethanol", or open the list with the arrow. */
   function makeCombo(root, initial, onPick) {
     root.classList.add('cb');
@@ -368,6 +372,7 @@
       ul.innerHTML = items.length ? items.map((t, i) => `<li role="option" data-t="${t.no}" aria-selected="${i === hi}"><span class="prod p-${esc(t.product)}">Tank ${t.no}</span><span class="muted">${esc(t.product)}</span><small>${fmt0(t.capacity)} L</small></li>`).join('') : '<li class="none">No tank matches</li>';
       ul.hidden = false; inp.setAttribute('aria-expanded', 'true');
     };
+
     const hide = () => { ul.hidden = true; inp.setAttribute('aria-expanded', 'false'); inp.value = lab(byNo(sel)); };
     const pick = (n) => { sel = n; hide(); onPick(n); };
     const mark = () => $$('li[data-t]', ul).forEach((li, i) => { li.setAttribute('aria-selected', i === hi); if (i === hi) li.scrollIntoView({ block: 'nearest' }); });
@@ -384,12 +389,14 @@
     btn.addEventListener('mousedown', (e) => { e.preventDefault(); if (ul.hidden) inp.focus(); else hide(); });
     ul.addEventListener('mousedown', (e) => { e.preventDefault(); const li = e.target.closest('li[data-t]'); if (li) pick(Number(li.dataset.t)); });
   }
+
   const DUTY = '';
   const nowHM = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   /** VCF box: fills itself from Table 54B while density / temperature change, stays editable. */
   function vcfBox() {
     return `<label>VCF<span class="vrow"><input id="v-vcf" name="vcf" type="number" step="0.0001" required><button type="button" class="linkbtn" id="v-auto" hidden>Reset to auto</button></span><small id="v-note"></small></label>`;
   }
+
   function vcfWire(form, onChange) {
     let manual = false;
     const auto = () => { const d = num(val(form, 'density')), t = num(val(form, 'temp')); return Number.isFinite(d) && Number.isFinite(t) && d > 0.5 && d < 1.1 ? vcf(d, t) : null; };
@@ -419,10 +426,12 @@
       $('#s-dhint').textContent = ld ? `From the ${ld.date} entry. You can change it.` : 'Usual value for this product. You can change it.';
       vf.reset();
     };
+
     const draft = () => ({
       id: store.uid(), type: 'sounding', tank: Number(hidden.value), date: val(form, 'date'), time: val(form, 'time') || nowHM(), mm: num(val(form, 'mm')), temp: num(val(form, 'temp')),
       density: num(val(form, 'density')), vcf: num(val(form, 'vcf')), refMeasured: num(val(form, 'ref')), water: 0, pipeline: 0, onDuty: val(form, 'onDuty').trim().toUpperCase()
     });
+
     function update() {
       const d = draft(), t = store.tank(d.tank), err = [];
       if (!d.date) err.push('Pick a date.');
@@ -446,6 +455,7 @@
       $('#s-save').textContent = bad ? 'Save anyway' : 'Save sounding';
       return d;
     }
+
     makeCombo($('#s-cb'), hidden.value, (n) => { hidden.value = n; setDefaults(); update(); });
     form.oninput = (e) => { vf.input(e); update(); };
     setDefaults(); update();
@@ -493,6 +503,8 @@
         <div class="tm-card"><div class="tm-ch"><b class="tm-tag to">TO</b><span id="c-to"></span></div><small class="tm-book" id="h-o2"></small>
           <div class="tm-row tm-c2">${fld('Opening (L)', '<input id="r-o2" name="open2" type="number" step="1" min="0" placeholder="0">')}${fld('Closing (L)', '<input id="r-c2" name="close2" type="number" readonly tabindex="-1" placeholder="0">')}</div></div></div></section>
 
+    <div class="att" id="attWrap"><div class="att-h">Attachments <small>PDF, JPG, PNG, Word or Excel · up to 5 MB each · up to 20 files</small></div>
+      <div id="attList"></div><button class="btn sm" type="button" id="attAdd" title="Add another file">+ Add file</button></div>
     <div class="preview tm-pv" id="pv"></div><div id="err" class="err tm-err" role="alert"></div>
     <div class="tm-foot"><span class="tm-status" id="tm-status"></span>
       <span class="tm-btns"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit">Save movement</button></span></div>`, 'tm');
@@ -511,6 +523,7 @@
     });
     const layout = () => {
       const k = kind(), from = store.tank(val(form, 'tank'));
+      $('#attWrap').hidden = k !== 'receipt';
       $('#toWrap').hidden = $('#toArrow').hidden = k !== 'transfer'; $('#rcvFields').hidden = k !== 'receipt'; $('#qtyFields').hidden = k !== 'receipt'; $('#trFields').hidden = k !== 'transfer';
       $('#routeGrid').dataset.k = k;
       $('#h-route').textContent = k === 'transfer' ? 'Route and time' : 'Receiving tank and time';
@@ -523,6 +536,7 @@
       $('#r-dhint').textContent = ld ? `From the ${ld.date} entry. You can change it.` : 'Usual value for this product.';
       vf.reset();
     };
+
     const drafts = () => {
       const base = { date: val(form, 'date'), time: val(form, 'time') || nowHM(), volume: num(val(form, 'volume')), temp: num(val(form, 'temp')), density: num(val(form, 'density')), vcf: num(val(form, 'vcf')) }, a = Number(val(form, 'tank'));
       if (kind() === 'receipt') {
@@ -530,9 +544,11 @@
         if (Number.isFinite(qb)) ev.qtyBefore = qb; if (Number.isFinite(qr)) ev.qtyRemain = qr; if (Number.isFinite(qb) && Number.isFinite(qr)) ev.qtyDischarge = qb - qr;
         return [ev];
       }
+
       const b = Number(val(form, 'to')), label = `TANK TRANSFER ${a} TO ${b}`;
       return [{ id: store.uid(), type: 'transfer_out', tank: a, pair: b, ...base, label }, { id: store.uid(), type: 'transfer_in', tank: b, pair: a, ...base, label }];
     };
+
     function update() {
       const ds = drafts(), d = ds[0], err = [], fe = {}; let pv = '';
       const had = () => err.length || Object.keys(fe).length;
@@ -544,13 +560,14 @@
         if (!Number.isFinite(qr) || qr < 0) fe.qtyRemain = 'Enter the Qty remaining on board.';
         if (ok && qr > qb) fe.qtyRemain = fe.qtyRemain || 'Qty remaining on board cannot be more than Qty before discharge.';
       }
+
       if (!d.date) fe.date = 'Pick a date.';
       if (!Number.isFinite(d.volume) || d.volume <= 0) fe.volume = 'Enter the volume.';
       if (!Number.isFinite(d.temp)) fe.temp = 'Enter the temperature.';
       if (!Number.isFinite(d.density) || d.density < 0.5 || d.density > 1.1) fe.density = 'Density should be between 0.500 and 1.100.';
       if (!Number.isFinite(d.vcf) || d.vcf < 0.9 || d.vcf > 1.1) fe.vcf = 'VCF should be between 0.9000 and 1.1000.';
       if (kind() === 'transfer' && !ds[1].tank) fe.to = 'Pick a destination tank.';
-      if (!had() || Number.isFinite(d.volume)) {
+      if (!err.length || Number.isFinite(d.volume)) {
         const evs = [...store.events(), ...ds], books = [];
         for (const x of ds) {
           const t = store.tank(x.tank); if (!t) continue;
@@ -562,6 +579,7 @@
           if (t.safeFill && row.adjusted.air > t.safeFill && row.adjusted.air <= t.capacity) pv += `<div style="grid-column:1/-1" class="err">Tank ${t.no} would go above its safe fill volume (${fmt0(t.safeFill)} L, 95%).</div>`;
           pv += `<div><span>Tank ${t.no} book after (AIR)</span><b>${fmt0(row.adjusted.air)} L</b></div><div><span>Tank ${t.no} volume at 15°C</span><b>${fmt0((row.rec || row.disp).c15)} L</b></div>`;
         }
+
         if (kind() === 'transfer' && ds.length === 2) {   /* opening / closing volume of both tanks (opening starts from the tank's book balance, closing follows from the volume) */
           setIf('open1', books[0]); setIf('open2', books[1]);
           $('#h-o1').textContent = books[0] != null ? `Book balance: ${fmt0(books[0])} L` : ''; $('#h-o2').textContent = books[1] != null ? `Book balance: ${fmt0(books[1])} L` : '';
@@ -571,8 +589,7 @@
           ds[0].openVol = o1; ds[0].closeVol = o1 - v; ds[1].openVol = o2; ds[1].closeVol = o2 + v;
         }
       }
-      if (kind() === 'transfer') { $('#c-from').textContent = tankLabel(ds[0].tank); $('#c-to').textContent = ds[1].tank ? tankLabel(ds[1].tank) : '—'; }
-      showFe(fe);
+
       $('#err').innerHTML = err.map(esc).join('<br>');
       $('#pv').innerHTML = pv || EMPTY_PV;
       const n = Object.keys(fe).length, bad = n || err.length, st = $('#tm-status');
@@ -580,11 +597,38 @@
       st.innerHTML = `<i>${bad ? '!' : '✓'}</i>` + (n ? `${n} field${n > 1 ? 's' : ''} need${n > 1 ? '' : 's'} your attention` : err.length ? 'Fix the issue above to save' : 'Ready to save');
       return bad ? null : ds;
     }
+
     form.oninput = (e) => { const n = e.target && e.target.name; if (n === 'volume' || n === 'open1' || n === 'open2') manual[n] = e.target.value !== ''; vf.input(e); update(); };
     form.elements.tank.onchange = () => { layout(); update(); };
     $$('input[name=kind]', form).forEach((r) => (r.onchange = () => { manual.volume = false; layout(); update(); }));
+    /* attachments: one file chooser per file, "+ Add file" adds another one */
+    const ATT_OK = ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx', 'xls', 'xlsx'], ATT_MAX = 5 * 1024 * 1024, ATT_CAP = 20;
+    const addAtt = () => {
+      if ($$('.att-row', form).length >= ATT_CAP) { $('#err').textContent = 'You can attach at most ' + ATT_CAP + ' files.'; return; }
+      const row = document.createElement('div'); row.className = 'att-row';
+      row.innerHTML = '<input type="file" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx"><button class="btn sm" type="button" title="Remove this file" aria-label="Remove this file">&times;</button>';
+      row.querySelector('button').onclick = () => { row.remove(); if (!$$('.att-row', form).length) addAtt(); };
+      $('#attList').appendChild(row);
+    };
+    $('#attAdd').onclick = addAtt; addAtt();
+    const pickedFiles = () => $$('.att-row input[type=file]', form).flatMap((i) => [...i.files]);
+    const fileProblem = (files) => {
+      if (files.length > ATT_CAP) return 'You can attach at most ' + ATT_CAP + ' files.';
+      for (const f of files) {
+        const ext = (f.name.split('.').pop() || '').toLowerCase();
+        if (!ATT_OK.includes(ext)) return '"' + f.name + '": only PDF, JPG, PNG, Word and Excel files are allowed.';
+        if (f.size > ATT_MAX) return '"' + f.name + '" is larger than 5 MB.';
+        if (f.size < 1) return '"' + f.name + '" is empty.';
+      }
+      return '';
+    };
     layout(); update();
-    form.onsubmit = (e) => { e.preventDefault(); const ds = update(); if (!ds) return; store.addEntries(ds); saved(); };
+    form.onsubmit = (e) => {
+      e.preventDefault(); const ds = update(); if (!ds) return;
+      const files = kind() === 'receipt' ? pickedFiles() : [], bad = fileProblem(files);
+      if (bad) { $('#err').textContent = bad; return; }
+      store.addEntries(ds, files); saved();
+    };
   }
 
   /* Stands in for the Loading Ticket page: saving a ticket takes the requested liters out of the tank and writes the SALES row. */
@@ -596,12 +640,6 @@
      ===================================================================== */
   const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
   const RD = () => { const [y, m, d] = meta.reportDate.split('-').map(Number); return { y, m, d, month: MONTHS[m - 1] }; };
-  const dayWarn = () => {
-    const T = productTotals(ledgers());
-    /* one line per product: the same days of supply worked out both ways, so the Head can compare before choosing */
-    const line = (p, name) => { const P = T[p], th = thru(p); if (!P || !th) return ''; return `<br>• ${name}: A = ${fmt0(P.handled)} ÷ ${fmt0(th)} = ${fmt1(P.handled / th)} days &nbsp;|&nbsp; B = ${fmt0(P.inventory)} ÷ ${fmt0(th)} = ${fmt1(P.inventory / th)} days`; };
-    return `<div class="banner warn"><b>Which Day Supply formula should the TMR use?</b><br>A: volume handled ÷ daily thruput (how the Excel TMR works it out now).<br>B: current stock ÷ daily thruput (the usual meaning).${line('DIESEL', 'Diesel')}${line('MOGAS', 'Mogas')}${line('ETHANOL', 'Ethanol')}<br>The daily thruput numbers are typed in by hand (Report → Inventory balance). </div>`;
-  };
   const THRU = { DIESEL: 200000, MOGAS: 230000, ETHANOL: 23000 };
   const thru = (p) => { const v = store.notes()['thru:' + p]; return v !== undefined && v !== '' ? Number(v) : THRU[p] || 0; };
   const C = (v, o = {}) => ({ v, ...o });
@@ -618,6 +656,7 @@
     let tot = { inv: 0, hand: 0, gl: 0, cap: 0, ull: 0 };
     for (const p of order) {
       const o = P[p], th = thru(p);
+      /* Day Supply = volume handled ÷ daily thruput: confirmed by the Head, same as the Excel INVENTORY BALANCE sheet */
       rows.push([B(p, 'txt', { b: 1 }), B(o.inventory, 'n0'), B(o.handled, 'n0'), B(o.gl, 'n0', { gl: 1 }), B(o.glPct / 100, 'pct', { gl: 1 }), B(o.capacity, 'n0'), B(o.ullage, 'n0'),
       B(th || null, 'n0', { input: 'thru', key: p }), B(th ? o.handled / th : null, 'n1')]);
       tot.inv += o.inventory; tot.hand += o.handled; tot.gl += o.gl; tot.cap += o.capacity; tot.ull += o.ullage;
@@ -638,6 +677,7 @@
       B(s.glAfterDeflection, 'n0', { gl: 1 }), B(s.handled15 ? s.glAfterDeflection / s.handled15 : 0, 'pct', { gl: 1 }), B(notes[k.no] || '', 'txt', { input: 'note', key: k.no })]);
       t.pipe += k.lineFill || 0; t.inv += s.inventory; t.hand += s.handled15; t.gl += s.gl15; t.eff += s.deflEffect; t.after += s.glAfterDeflection;
     }
+
     rows.push([], [T('TOTAL', 'txt'), T('', 'txt'), T(t.pipe, 'n0'), T(t.inv, 'n0'), T(t.hand, 'n0'), T(t.gl, 'n0', { gl: 1 }), T(t.hand ? t.gl / t.hand : 0, 'pct', { gl: 1 }), T(null, 'txt'), T(null, 'txt'), T(null, 'txt'), T(null, 'txt'),
     T(t.eff, 'n0'), T(t.after, 'n0', { gl: 1 }), T(t.hand ? t.after / t.hand : 0, 'pct', { gl: 1 }), T('', 'txt')]);
     rows.push([], [C('SUMMARY:', { k: 'title' })], ['product', 'LINE FILL', 'Inventory', 'volume handled', 'GL', '%'].map((v) => H(v)));
@@ -647,6 +687,7 @@
       rows.push([B(p, 'txt', { b: 1 }), B(pipe, 'n0'), B(o.inventory, 'n0'), B(o.handled, 'n0'), B(o.gl, 'n0', { gl: 1 }), B(o.glPct / 100, 'pct', { gl: 1 })]);
       pt.pipe += pipe; pt.inv += o.inventory; pt.hand += o.handled; pt.gl += o.gl;
     }
+
     rows.push([T('TOTAL', 'txt'), T(pt.pipe, 'n0'), T(pt.inv, 'n0'), T(pt.hand, 'n0'), T(pt.gl, 'n0', { gl: 1 }), T(pt.hand ? pt.gl / pt.hand : 0, 'pct', { gl: 1 })]);
     rows.push([], [C('DAILY TANK GAINS AND LOSSES', { k: 'title' })], [C('DATE:'), C(meta.reportDate)],
       ['date', 'tanks', 'products', 'inventory', 'volume handled', 'G/L', '%', 'STATUS', 'remarks'].map((v) => H(v)));
@@ -662,6 +703,7 @@
   const pipeOf = (r, t) => t.lineFill || 0;
   const bookAir = (r) => (r.ev.type === 'sounding' ? r.book.air : r.adjusted.air), bookC = (r) => (r.ev.type === 'sounding' ? r.book.c15 : r.adjusted.c15);
   const isSnd = (r) => r.ev.type === 'sounding';
+
   const TCOLS = [
     ['TRANSACTION PARTICULARS', 'Date', null, 'date', 11, (r) => r.ev.date],
     ['TRANSACTION PARTICULARS', 'Particulars', null, 'txt', 30, (r, t) => (r.ev.label && r.ev.type !== 'sale' ? r.ev.label : {
@@ -697,6 +739,7 @@
     ['ACTUAL INVENTORY BALANCE', 'Gains / (loss)', 'AIR', 'n0', 11, (r) => (isSnd(r) ? r.gl.air : null), 1], ['ACTUAL INVENTORY BALANCE', 'Gains / (loss)', '15C', 'n0', 11, (r) => (isSnd(r) ? r.gl.c15 : null), 1],
     ['ACTUAL INVENTORY BALANCE', 'Adjusted inventory balance', 'AIR', 'n0', 14, (r) => r.adjusted.air], ['ACTUAL INVENTORY BALANCE', 'Adjusted inventory balance', '15C', 'n0', 14, (r) => r.adjusted.c15],
   ];
+
   function tankGrid(no) {
     const t = store.tank(no), l = buildLedger(t, store.events()), s = l.summary, n = TCOLS.length, { month, y } = RD();
     const g1 = [], g2 = [], g3 = [];
@@ -708,6 +751,7 @@
         g3.push(H(sub));
       } else { g2.push(H(h, { rs: 2 })); g3.push(null); }
     }
+
     const rows = [[C('PA FUEL 118', { k: 'title' })], [C('TANK MOVEMENT', { k: 'title' })], [C('FOR THE MONTH OF ' + month + ' ' + y, { k: 'title' })], [C('TANK: ' + t.no, { k: 'title' })], [C('PRODUCT: ' + t.product, { k: 'title' })], [C('PORT:')], [], g1, g2, g3];
     const head = rows.length;
     for (const r of l.rows) rows.push(TCOLS.map(([, , , f, , get, gl]) => { const v = get(r, t); return { v: v === '' ? null : v, f, k: isSnd(r) ? 'snd' : 'b', gl: gl ? 1 : 0 }; }));
@@ -724,6 +768,7 @@
     if (c.v === null || c.v === undefined || c.v === '') return '';
     return c.f && NF[c.f] ? NF[c.f](c.v) : esc(c.v);
   }
+
   function gridHtml(g) {
     const sc = g.sticky || 0; let hdrOpen = true, hdrSeen = false;
     const body = g.rows.map((r) => {
@@ -739,6 +784,7 @@
     }).join('');
     return `<div class="tablewrap sheetwrap"><table class="sheet" data-sticky="${sc}"><tbody>${body}</tbody></table></div>`;
   }
+
   /* Freeze the column-header rows at the top and the first columns on the left (positions are measured from the drawn table). */
   function stickGrid() {
     $$('table.sheet').forEach((tb) => {
@@ -758,6 +804,7 @@
       }
     });
   }
+
 
   /* ----- the Excel file ----- */
   const XF = { n0: '#,##0;-#,##0', n1: '#,##0.0', n3: '0.000', n4: '0.0000', pct: '0.00%', date: 'yyyy-mm-dd' };
@@ -783,11 +830,13 @@
     }));
     merges.forEach((m) => ws.mergeCells(...m));
   }
+
   async function loadExcelJS() {
     if (window.ExcelJS) return window.ExcelJS;
     await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js'; s.onload = ok; s.onerror = () => no(new Error('Could not load the Excel library. Check your connection.')); document.head.appendChild(s); });
     return window.ExcelJS;
   }
+
   async function exportExcel(btn) {
     const label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing…';
     try {
@@ -811,7 +860,6 @@
       <a href="#tmr-report-tank-${sel || L[0].no}" class="${tab === 'tank' ? 'on' : ''}">Tank movement</a></div>
     ${tab === 'tank' ? `<div class="toolbar"><label style="flex-direction:row;align-items:center;gap:8px">Tank <select id="rt">${tankOptions(sel)}</select></label>
       <span class="muted">One sheet per tank, with the same column groups as the Excel sheet.</span></div>` : ''}
-    ${tab === 'balance' ? dayWarn() : ''}
     ${gridHtml(g)}
     <p class="muted" style="font-size:12px">The Excel file has all sheets: INVENTORY BALANCE, SUMMARY and one sheet for each of the ${L.length} tanks. ${tab === 'balance' ? 'Daily thruput is typed in here (the numbers come from your sheet). Day supply = volume handled ÷ daily thruput, the way your sheet works it out.' : ''}${tab === 'summary' ? 'Type the reason for a gain or loss in the remarks column. It is saved here and goes into the Excel file. ' : ''}</p>`;
     $('#xl').onclick = (e) => exportExcel(e.currentTarget);
@@ -820,7 +868,6 @@
     $$('[data-thru]').forEach((i) => (i.onchange = () => { store.setNote('thru:' + i.dataset.thru, i.value); report(arg); }));
     $$('[data-note]').forEach((i) => (i.onchange = () => { store.setNote(i.dataset.note, i.value); toast('Remark saved.'); }));
   }
-
 
   /* =====================================================================
      SOUNDINGS & RECEIPTS: one page that holds the two buttons. The forms open on top of it.
@@ -851,6 +898,98 @@
     if (m) openForm(m[1], m[2] ? Number(m[2]) : undefined);
   }
 
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-fromplanner]'); if (!b || b.disabled) return;
+    if (!confirm('Start the TMR from Fuel Tank Loading?\n\nEvery tank that has no TMR entry yet gets an opening balance equal to its Current Volume in Fuel Tank Loading (tanks at 0 L are skipped). Tanks that already have entries are not changed.')) return;
+    b.disabled = true;
+    try { const r = await api('start_from_planner', {}); toast(r.msg || 'Started.'); setTimeout(() => location.reload(), 900); }
+    catch (err) { b.disabled = false; toast('Could not start: ' + err.message); }
+  });
+  /* Excel import: soundings + tank movements from the TMR import template (modal dialogs) */
+  (function () {
+    const css = document.createElement('style');
+    css.textContent = '.xlm-ov{position:fixed;inset:0;z-index:10000;background:rgba(15,23,20,.55);display:grid;place-items:center;padding:16px;backdrop-filter:blur(2px)}' +
+      '.xlm{background:#fff;color:#14231b;width:min(520px,100%);border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.35);overflow:hidden;font-family:inherit}' +
+      '.xlm-top{height:6px;background:#64748b}.xlm.ok .xlm-top{background:#16a34a}.xlm.warn .xlm-top{background:#eab308}.xlm.bad .xlm-top{background:#dc2626}' +
+      '.xlm-body{padding:22px 24px 8px}.xlm-head{display:flex;gap:14px;align-items:flex-start}' +
+      '.xlm-ic{flex:0 0 44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:22px;font-weight:800;background:#e2e8f0;color:#334155}' +
+      '.xlm.ok .xlm-ic{background:#dcfce7;color:#15803d}.xlm.warn .xlm-ic{background:#fef9c3;color:#a16207}.xlm.bad .xlm-ic{background:#fee2e2;color:#b91c1c}' +
+      '.xlm h3{margin:2px 0 4px;font-size:18px}.xlm p{margin:0;font-size:14px;line-height:1.45;color:#334155}' +
+      '.xlm-file{margin:14px 0 0;padding:8px 12px;border-radius:8px;background:#f1f5f9;font-size:13px;font-weight:700;word-break:break-all}' +
+      '.xlm-list{margin:14px 0 0;padding:0;list-style:none;max-height:240px;overflow:auto;border-radius:10px;border:1px solid #e2e8f0}' +
+      '.xlm-list li{padding:8px 12px;font-size:13px;line-height:1.4;border-bottom:1px solid #eef2f7}.xlm-list li:last-child{border-bottom:0}' +
+      '.xlm.ok .xlm-list{background:#f0fdf4;border-color:#bbf7d0}.xlm.warn .xlm-list{background:#fefce8;border-color:#fde68a}.xlm.bad .xlm-list{background:#fef2f2;border-color:#fecaca}' +
+      '.xlm-foot{display:flex;justify-content:flex-end;gap:10px;padding:16px 24px 20px}' +
+      '.xlm-btn{border:1px solid #cbd5e1;background:#fff;color:#14231b;border-radius:10px;padding:9px 18px;font-weight:700;font-size:14px;cursor:pointer}' +
+      '.xlm-btn.main{background:#1f4d36;border-color:#1f4d36;color:#fff}.xlm.ok .xlm-btn.main{background:#16a34a;border-color:#16a34a}.xlm.warn .xlm-btn.main{background:#ca8a04;border-color:#ca8a04}.xlm.bad .xlm-btn.main{background:#dc2626;border-color:#dc2626}' +
+      '.xlm-btn:disabled{opacity:.6;cursor:wait}.xlm-spin{width:22px;height:22px;border:3px solid #cbd5e1;border-top-color:#1f4d36;border-radius:50%;animation:xlmspin .8s linear infinite}@keyframes xlmspin{to{transform:rotate(360deg)}}';
+    document.head.appendChild(css);
+
+    const E = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    let ov = null;
+    const close = () => { if (ov) { ov.remove(); ov = null; } };
+    function show(kind, icon, title, msg, opts) {
+      opts = opts || {};
+      close();
+      ov = document.createElement('div'); ov.className = 'xlm-ov'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+      const items = (opts.items || []).map((x) => '<li>' + E(x) + '</li>').join('');
+      ov.innerHTML = '<div class="xlm ' + kind + '"><div class="xlm-top"></div><div class="xlm-body"><div class="xlm-head"><div class="xlm-ic">' + icon + '</div><div><h3>' + E(title) + '</h3><p>' + E(msg) + '</p></div></div>' +
+        (opts.file ? '<div class="xlm-file">' + E(opts.file) + '</div>' : '') + (items ? '<ul class="xlm-list">' + items + '</ul>' : '') + '</div>' +
+        '<div class="xlm-foot">' + (opts.buttons || []).map((b, i) => '<button type="button" class="xlm-btn' + (b.main ? ' main' : '') + '" data-i="' + i + '">' + E(b.label) + '</button>').join('') + '</div></div>';
+      ov.addEventListener('click', (e) => {
+        const bt = e.target.closest('.xlm-btn'); if (!bt || bt.disabled) return;
+        const b = (opts.buttons || [])[Number(bt.dataset.i)]; if (b && b.fn) b.fn();
+      });
+      document.body.appendChild(ov);
+      const f = ov.querySelector('.xlm-btn.main') || ov.querySelector('.xlm-btn'); if (f) f.focus();
+    }
+    function progress(file) {
+      close();
+      ov = document.createElement('div'); ov.className = 'xlm-ov';
+      ov.innerHTML = '<div class="xlm"><div class="xlm-top"></div><div class="xlm-body"><div class="xlm-head"><div class="xlm-ic"><div class="xlm-spin"></div></div><div><h3>Importing...</h3><p>Checking every row, then saving. Please do not close this page.</p></div></div><div class="xlm-file">' + E(file) + '</div></div><div class="xlm-foot"></div></div>';
+      document.body.appendChild(ov);
+    }
+    const reload = () => { close(); location.reload(); };
+
+    async function upload(f) {
+      progress(f.name);
+      let j = null, r = null;
+      try {
+        const fd = new FormData(); fd.append('csrf', BOOT.csrf); fd.append('file', f);
+        r = await fetch(BOOT.import, { method: 'POST', body: fd, credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        try { j = await r.json(); } catch (x) { /* not json */ }
+      } catch (err) {
+        show('bad', '!', 'Import failed', 'The file could not be sent to the server.', { items: [err.message], file: f.name, buttons: [{ label: 'Close', main: true, fn: close }] });
+        return;
+      }
+      const st = j ? (j.status || (j.ok ? 'success' : 'error')) : 'error';
+      if (st === 'success') {
+        const items = (j.details || []).slice(); if (j.warn) items.push(j.warn);
+        show('ok', '&#10003;', j.title || 'Import successful', j.msg || 'Imported.', { items, file: f.name, buttons: [{ label: 'Done', main: true, fn: reload }] });
+      } else if (st === 'nochange') {
+        show('warn', '!', j.title || 'No changes made', j.msg || 'Nothing was added.', { items: j.details || [], file: f.name, buttons: [{ label: 'Close', main: true, fn: close }] });
+      } else {
+        const items = (j && j.errors ? j.errors.slice(0, 40) : []); if (j && j.more) items.push('... and ' + j.more + ' more problem(s).');
+        const msg = (j && j.error) || ('The server answered with an error (' + (r ? r.status : '?') + ').');
+        show('bad', '&times;', (j && j.title) || 'Import failed', msg, { items, file: f.name, buttons: [{ label: 'Close', main: true, fn: (j && j.partial) ? reload : close }] });
+      }
+    }
+
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-xlimport]'); if (!b) return;
+      const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.xlsx';
+      inp.addEventListener('change', () => {
+        const f = inp.files && inp.files[0]; if (!f) return;
+        show('', '&#8682;', 'Import into the TMR?', 'Soundings and tank movements from this Excel file will be saved in the TMR.', {
+          file: f.name,
+          items: ['Every row is checked first.', 'If any row is wrong, nothing is saved and each problem is listed.', 'Rows that were already imported are skipped, never duplicated.'],
+          buttons: [{ label: 'Cancel', fn: close }, { label: 'Import', main: true, fn: () => upload(f) }]
+        });
+      });
+      inp.click();
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ov && !ov.querySelector('.xlm-spin')) close(); });
+  })();
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-open]'); if (b) openForm(b.dataset.open, b.dataset.tank ? Number(b.dataset.tank) : undefined); });
   window.addEventListener('hashchange', route);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeModal(); } });

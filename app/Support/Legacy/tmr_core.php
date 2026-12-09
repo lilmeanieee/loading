@@ -8,12 +8,17 @@
            as its opening balance), remarks and daily thruput (tmr2_set_note).
    Step 7a: Fuel Tank Loading Planner -> TMR: loading ticket sales (tmr2_record_ticket / tmr2_void_ticket) and a changed Current Volume in the
            planner (tmr2_planner_adjust, logged as PLANNER ADJUSTMENT). The planner's Safe Fill is shown in the TMR too.
+   Step 7b: TMR -> Fuel Tank Loading Planner: after a sounding, receipt, transfer, pigging/other, ticket sale or ticket delete, the planner's
+           Current Volume of every tank the TMR has started becomes the TMR book (tmr2_sync_planner).
+   Start: tmr2_start_from_planner gives every tank that has no entry yet an opening balance equal to its Current Volume in the planner.
    Tables read: tmr_product, tmr_tank, tmr_tank_zone, tmr_calibration, tmr_event (+ tmr_sounding,
    tmr_receipt, tmr_sale, tmr_transfer), tmr_tank_remark, tmr_period_product.
    The old library (tmr_lib.php, tmr_old_* tables) is NOT used here. Loading tickets still call it until the sales step.
    All functions are prefixed tmr2_ so both libraries can live side by side.
    Loaded by TmrController after common_lib + tank_store.
    ========================================================================= */
+
+require_once __DIR__ . '/tmr_files.php';      /* vessel receipt attachments (files on disk, path in tmr_event_files) */
 
 const TMR2_GL_LIMIT_PCT = 0.5;
 
@@ -108,7 +113,9 @@ function tmr2_events(?string $month = null): array {
     $st = pafuel_db()->prepare($sql);
     $st->execute($month !== null ? [$month, $month] : []);
     $events = [];
-    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+    $allRows = $st->fetchAll(PDO::FETCH_ASSOC);
+    $fileMap = tmr_files_map(array_column(array_filter($allRows, function ($x) { return (string)$x['type_code'] === 'receipt'; }), 'event_id'));
+    foreach ($allRows as $r) {
         $type = (string)$r['type_code'];
         $e = [
             'id' => ($r['ext_key'] !== null && $r['ext_key'] !== '') ? (string)$r['ext_key'] : 'e' . $r['event_id'],
@@ -145,6 +152,7 @@ function tmr2_events(?string $month = null): array {
             $other = $type === 'transfer_out' ? $r['to_tank_no'] : $r['from_tank_no'];
             if ($other !== null) { $e['pair'] = (int)$other; }
         }
+        if ($type === 'receipt' && !empty($fileMap[(int)$r['event_id']])) { $e['files'] = $fileMap[(int)$r['event_id']]; }
         $events[] = $e;
     }
     return $events;
@@ -488,6 +496,99 @@ function tmr2_set_note(string $key, string $value, string $user): void {
 }
 
 /* ---------------------------------------------------------------------------------------------
+   STEP 7b: TMR -> FUEL TANK LOADING PLANNER
+   --------------------------------------------------------------------------------------------- */
+
+/* The planner's Current Volume of every tank the TMR has started this month becomes the TMR book (AIR litres, whole number, kept between
+   0 and the tank's capacity). It writes the planner's own stored values directly, so it does NOT raise a PLANNER ADJUSTMENT back in the TMR.
+   Call it only AFTER the TMR transaction is committed. Never throws. $only = tank numbers to limit it to (null = every started tank,
+   which also heals any difference left from before). Tanks the TMR has not started (no entries this month), or that the planner does not have
+   (Tanks 14 and 15), are left alone. Unpumpable load, safe fill and recent load are not touched. */
+function tmr2_sync_planner(?array $only = null): void {
+    try {
+        require_once __DIR__ . '/tank_store.php';
+        $cur = tmr2_current_month();
+        if ($cur === null) { return; }
+        $tks = tks_tanks();
+        $keyOf = [];
+        foreach ($tks as $k => $t) { $keyOf[(int)$t['tank']] = $k; }
+        $tanks = [];
+        foreach (tmr2_apply_tank_store(tmr2_tanks()) as $t) { $tanks[$t['no']] = $t; }
+        $cal = tmr2_cal();
+        $mem = tmr2_events($cur);
+        $started = [];
+        foreach ($mem as $e) { $started[(int)$e['tank']] = true; }
+        $want = [];
+        foreach (array_keys($started) as $no) {
+            if ($only !== null && !in_array($no, array_map('intval', $only), true)) { continue; }
+            if (!isset($keyOf[$no], $tanks[$no], $cal[$no])) { continue; }
+            $book = tmr2_ledger($tanks[$no], $cal[$no], $mem)['end']['air'];
+            $want[$keyOf[$no]] = (int)max(0, min((int)$tks[$keyOf[$no]]['capacity'], round($book)));
+        }
+        if (!$want) { return; }
+        tks_locked(function () use ($want) {
+            $d = tks_load(); $changed = false;
+            foreach ($want as $k => $v) {
+                if (isset($d['tanks'][$k]) && (int)$d['tanks'][$k]['current'] !== $v) { $d['tanks'][$k]['current'] = $v; $changed = true; }
+            }
+            if ($changed) { tks_write($d); }
+        });
+    } catch (Throwable $e) {
+        if ($e instanceof \PfExit) { throw $e; }
+        error_log('PA FUEL TMR -> planner sync: ' . $e->getMessage());
+    }
+}
+
+/* Start the TMR from the Fuel Tank Loading planner: every tank that has NO entry this month gets an opening balance equal to its Current Volume
+   in the planner (the book starts from the same number in both). This is a starting stock, not a dipstick reading: real soundings are typed later and
+   the first one shows its difference to this number as gain/loss. Tanks that already have entries are not touched. Tanks at 0 L in the planner are
+   skipped, so their first real sounding becomes their opening balance. Safe to press again: it only starts tanks that are not started yet. */
+function tmr2_start_from_planner(string $user): array {
+    $db = null;
+    try {
+        require_once __DIR__ . '/tank_store.php';
+        $db = pafuel_db();
+        $tks = tks_tanks();
+        $pl = tks_load()['tanks'];
+        $tanks = [];
+        foreach (tmr2_apply_tank_store(tmr2_tanks()) as $t) { $tanks[$t['no']] = $t; }
+        $cal = tmr2_cal();
+        $nos = [];
+        foreach ($tks as $t) { $nos[] = (int)$t['tank']; }
+        $db->beginTransaction();
+        tmr2_lock_tanks($db, $nos);
+        [$cur, $mem] = tmr2_period_for_today($db, $tanks, $cal, $user);
+        $today = date('Y-m-d');
+        if ($cur === null) { $cur = tmr2_month_start($today); $mem = []; }
+        $date = tmr2_month_start($today) === $cur ? $today : $cur;
+        $has = [];
+        foreach ($mem as $e) { $has[(int)$e['tank']] = true; }
+        $started = []; $skipped = [];
+        foreach ($tks as $k => $t) {
+            $no = (int)$t['tank'];
+            if (isset($has[$no]) || !isset($tanks[$no])) { continue; }
+            $vol = (int)($pl[$k]['current'] ?? 0);
+            if ($vol <= 0) { $skipped[] = $no; continue; }
+            $dens = (float)$tanks[$no]['density']; $temp = 30.0;          /* placeholder reading until the first real sounding */
+            tmr2_put_event($db, ['tank' => $no, 'date' => $date, 'time' => '00:00', 'type' => 'opening', 'temp' => $temp, 'density' => $dens,
+                                 'vcf' => tmr2_vcf($dens, $temp), 'volume' => (float)$vol, 'label' => 'OPENING FROM FUEL TANK LOADING'], $user);
+            $started[] = $no;
+        }
+        $db->prepare("INSERT IGNORE INTO tmr_period (period_month, status) VALUES (?, 'open')")->execute([$cur]);
+        $db->commit();
+        sort($started); sort($skipped);
+        $msg = $started ? 'TMR started from Fuel Tank Loading: Tank ' . implode(', ', $started) . '.' : 'Every tank with a volume in Fuel Tank Loading is already started.';
+        if ($skipped) { $msg .= ' Skipped (0 L in Fuel Tank Loading): Tank ' . implode(', ', $skipped) . '.'; }
+        return ['ok' => true, 'started' => $started, 'skipped' => $skipped, 'msg' => $msg];
+    } catch (Throwable $e) {
+        if ($e instanceof \PfExit) { throw $e; }
+        if ($db && $db->inTransaction()) { $db->rollBack(); }
+        error_log('PA FUEL TMR start from planner: ' . $e->getMessage());
+        return ['ok' => false, 'error' => 'Could not start the TMR from Fuel Tank Loading.'];
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------
    STEP 7a: FUEL TANK LOADING PLANNER -> TMR
    Nothing here ever throws: a TMR problem must never stop a loading ticket or a planner edit.
    --------------------------------------------------------------------------------------------- */
@@ -566,6 +667,7 @@ function tmr2_record_ticket(int $ticketNo, array $deduct, array $tk): void {
             $db->prepare("INSERT IGNORE INTO tmr_period (period_month, status) VALUES (?, 'open')")->execute([$cur]);
         }
         $db->commit();
+        tmr2_sync_planner();                       /* the planner follows the TMR book */
     } catch (Throwable $e) {
         if ($e instanceof \PfExit) { throw $e; }
         if ($db && $db->inTransaction()) { $db->rollBack(); }
@@ -599,6 +701,7 @@ function tmr2_void_ticket(int $ticketNo): void {
             }
         }
         $db->commit();
+        tmr2_sync_planner();                       /* the planner follows the TMR book */
     } catch (Throwable $e) {
         if ($e instanceof \PfExit) { throw $e; }
         if ($db && $db->inTransaction()) { $db->rollBack(); }
@@ -801,6 +904,7 @@ function tmr2_add_entries(array $list, string $user): array {
     }
     $out = ['ok' => true];
     if ($warn !== '') { $out['warn'] = $warn; }
+    tmr2_sync_planner();                                   /* the planner's Current Volume follows the TMR book (sounding, receipt, transfer ...) */
     try {                                                  /* server-side figures for the tanks just touched (never blocks the save) */
         $events = tmr2_events($curMonth);
         foreach ($nos as $no) {
