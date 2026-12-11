@@ -186,14 +186,35 @@
     window.scrollTo(0, 0);
   }
 
+  /* ---- shared pieces used by the Overview, Log and Report ---- */
+  const safeOf = (t) => (t.safeFill > 0 ? t.safeFill : t.capacity);          /* the volume a tank may be filled to (Safe Fill from the planner) */
+  const glBadge = (g) => (g == null ? '' : Math.abs(g) < 0.5 ? '<span class="glb zero">No difference</span>' : `<span class="glb ${g > 0 ? 'gain' : 'loss'}">${g > 0 ? '▲ +' : '▼ −'}${fmt0(Math.abs(g))} L</span>`);
+  const TYPE_PILL = { dispatch: '🚚 Sales', sounding: '📏 Sounding', receipt: '🚢 Vessel', transfer: '↔ Transfer', pigging: '🧹 Pigging', other: '• Other' };
+  const TYPE_ICON = { dispatch: '🚚', sounding: '📏', receipt: '🚢', transfer: '↔', pigging: '🧹', other: '•' };
+  const typePill = (k) => `<span class="tp ${k}">${TYPE_PILL[k] || esc(k)}</span>`;
+  const typeIcon = (k) => `<span class="tp ${k}" title="${esc(KIND_LABEL[k] || k)}">${TYPE_ICON[k] || '•'}</span>`;
+  const tankPill = (prod, no) => `<a class="tkp p-${esc(prod)}" href="#tmr-ledger-${no}"><i></i>Tank ${no}</a>`;
+  const pc = (v) => (v == null || Number.isNaN(v) ? '' : v.toFixed(2) + '%');
+  const numTd = (v, cls = '') => `<td class="num ${cls}">${v == null || Number.isNaN(v) ? '<span class="dim">–</span>' : fmt0(v)}</td>`;
+  const glTd = (v, cls = '') => `<td class="num ${v != null && v < -0.5 ? 'loss' : ''} ${cls}">${v == null || Number.isNaN(v) ? '<span class="dim">–</span>' : fmt0(v)}</td>`;
+  const pcTd = (v, cls = '') => `<td class="num ${v != null && v < -0.005 ? 'loss' : ''} ${cls}">${v == null || Number.isNaN(v) ? '' : pc(v)}</td>`;
+  const isoAdd = (d, n) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+  const PRODS = ['DIESEL', 'MOGAS', 'ETHANOL', 'CME'];
+  let repDay = '';
+  /* Daily G/L status and remarks and the Days-left settings are kept in this browser (the server only stores tank remarks and daily thruput). */
+  const LNK = 'tmr_local_notes';
+  const localNotes = () => { try { return JSON.parse(localStorage.getItem(LNK) || '{}'); } catch (e) { return {}; } };
+  const setLocalNote = (k, v) => { try { const n = localNotes(); if (v === '' || v == null) delete n[k]; else n[k] = v; localStorage.setItem(LNK, JSON.stringify(n)); } catch (e) { toast('Could not save in this browser.'); } };
+
   function gaugeTile(l) {
-    const t = l.tank, s = l.summary, st = tankStatus(s, meta), pct = Math.max(0, Math.min(100, (s.inventory / t.capacity) * 100));
-    return `<a class="tile ${st.key}" href="#tmr-ledger-${t.no}" aria-label="Tank ${t.no}, ${esc(t.product)}, ${fmt0(s.inventory)} liters, ${pct.toFixed(0)} percent full">
-    <div class="gauge p-${esc(t.product)}" aria-hidden="true"><i style="height:${pct.toFixed(1)}%"></i><b></b></div>
+    const t = l.tank, s = l.summary, st = tankStatus(s, meta), safe = safeOf(t), raw = safe ? (s.inventory / safe) * 100 : 0, pct = Math.max(0, Math.min(100, raw)), over = s.inventory > safe, ull = Math.max(0, safe - s.inventory);
+    return `<a class="tile ${st.key} ${over ? 'over' : ''}" href="#tmr-ledger-${t.no}" aria-label="Tank ${t.no}, ${esc(t.product)}, ${fmt0(s.inventory)} liters, ${raw.toFixed(0)} percent of its safe volume of ${fmt0(safe)} liters">
+    <div class="gauge p-${esc(t.product)}" aria-hidden="true" title="A full gauge is the safe volume"><i style="height:${pct.toFixed(1)}%"></i><b></b></div>
     <div style="min-width:0"><div class="tno">Tank ${t.no} ${productChip(t.product)}</div>
-      <div class="vol">${fmt0(s.inventory)} <small>L · ${pct.toFixed(0)}% full</small></div>
-      <dl><dt>Last sounding</dt><dd>${esc(s.lastSounding ? s.lastSounding.slice(5) : '—')}${s.lastMm != null ? ' · ' + fmt0(s.lastMm) + ' mm' : ''}</dd>
-        <dt>Gain / loss</dt><dd class="${glClass(s.gl15)}">${fmtSigned(s.gl15)} L</dd><dt>GL %</dt><dd class="${glClass(s.gl15)}">${fmtPct(s.glPct)}</dd></dl>${st.key === 'ok' ? '' : `<span class="chip ${st.key}">${esc(st.label)}</span>`}</div>
+      <div class="vol">${fmt0(s.inventory)} <small>L · ${raw.toFixed(0)}% of safe volume</small></div>
+      <dl><dt>Safe volume</dt><dd>${fmt0(safe)} L</dd><dt>Ullage</dt><dd class="${over ? 'loss' : ''}">${over ? fmt0(s.inventory - safe) + ' L over' : fmt0(ull) + ' L'}</dd>
+        <dt>Last sounding</dt><dd>${esc(s.lastSounding ? s.lastSounding.slice(5) : '—')}${s.lastMm != null ? ' · ' + fmt0(s.lastMm) + ' mm' : ''}</dd>
+        <dt>Gain / loss</dt><dd class="${glClass(s.gl15)}">${fmtSigned(s.gl15)} L</dd><dt>GL %</dt><dd class="${glClass(s.gl15)}">${fmtPct(s.glPct)}</dd></dl>${over ? '<span class="chip check">Above safe volume</span> ' : ''}${st.key === 'ok' ? '' : `<span class="chip ${st.key}">${esc(st.label)}</span>`}</div>
     </a>`;
   }
   let phaseF = 'all';
@@ -201,6 +222,8 @@
   function dashboard() {
     const L = ledgers().filter((l) => inPhase(l.tank)), totals = productTotals(L), today = meta.today, voided = new Set(store.voided());
     const order = ['DIESEL', 'MOGAS', 'ETHANOL', 'CME'].filter((p) => totals[p]), all = Object.values(totals), sum = (k) => all.reduce((a, o) => a + o[k], 0);
+    const safeT = {}; L.forEach((l) => { const o = (safeT[l.tank.product] ??= { safe: 0, ull: 0 }), sv = safeOf(l.tank); o.safe += sv; o.ull += Math.max(0, sv - l.summary.inventory); });
+    const safeSum = Object.values(safeT).reduce((a, o) => ({ safe: a.safe + o.safe, ull: a.ull + o.ull }), { safe: 0, ull: 0 });
     const issues = L.map((l) => ({ l, s: tankStatus(l.summary, meta) })).filter((x) => x.s.key !== 'ok');
     const tk = store.tickets().filter((t) => t.date === today && !voided.has(t.no)), litres = store.ticketEvents().filter((e) => e.date === today && !voided.has(e.ticket) && e.role !== 'blend').reduce((a, e) => a + e.volume, 0);
     const shown = new Set(L.map((l) => l.tank.no)), done = new Set(store.events().filter((e) => e.type === 'sounding' && e.date === today && shown.has(e.tank)).map((e) => e.tank)).size;
@@ -215,17 +238,20 @@
       <div><span>Soundings today</span><b>${done}/${L.length}</b><small><a href="#tmr-tanks">${done < L.length ? 'record the rest' : 'all done'}</a></small></div>
       <div><span>Tanks to check</span><b class="${issues.length ? 'loss' : ''}">${issues.length}</b><small>gain/loss over ±${meta.glLimitPct}% or no reading</small></div>
     </div>
-    <h2>Stock by product</h2>
-    <div class="mix" role="img" aria-label="Share of stock by product">${order.map((p) => `<i class="p-${p}" style="flex:${Math.max(totals[p].inventory, 1)}"></i>`).join('')}</div>
-    <div class="legend">${order.map((p) => `<div class="p-${p}"><span>${productChip(p)}</span><b>${fmt0(totals[p].inventory)} L</b><small class="${glClass(totals[p].gl)}">GL ${fmtSigned(totals[p].gl)} L (${fmtPct(totals[p].glPct)})</small></div>`).join('')}
-      <div><span>Total</span><b>${fmt0(sum('inventory'))} L</b><small class="muted">ullage ${fmt0(sum('ullage'))} L</small></div></div>
+    <div class="ovgrid"><div class="ovmain">
+    <h2>Stock and ullage by product</h2>
+    <div class="mix" role="img" aria-label="Stock and ullage by product, measured against each tank's safe volume. Solid is fuel in stock, striped is room left up to the safe volume.">${order.map((p) => { const o = safeT[p]; return `<div class="mixp p-${p}" style="flex:${Math.max(o.safe, 1)}" title="${esc(p)}: ${fmt0(totals[p].inventory)} L in stock, ${fmt0(o.ull)} L ullage to safe volume"><i class="stk" style="flex:${Math.max(Math.min(totals[p].inventory, o.safe), 0)}"></i><i class="ull" style="flex:${Math.max(o.ull, 0)}"></i></div>`; }).join('')}</div>
+    <div class="legend">${order.map((p) => { const o = safeT[p], f = o.safe ? Math.min(100, (totals[p].inventory / o.safe) * 100) : 0; return `<div class="p-${p}"><span>${productChip(p)}</span><b>${fmt0(totals[p].inventory)} L</b><small class="ull">Ullage to safe volume <b>${fmt0(o.ull)} L</b></small><div class="cap" role="img" aria-label="${esc(p)} tanks ${f.toFixed(0)} percent of safe volume"><i style="width:${f.toFixed(1)}%"></i></div><small class="muted">${f.toFixed(0)}% of safe volume</small><small class="${glClass(totals[p].gl)}">GL ${fmtSigned(totals[p].gl)} L (${fmtPct(totals[p].glPct)})</small></div>`; }).join('')}
+      <div><span>Total</span><b>${fmt0(sum('inventory'))} L</b><small class="ull">Ullage to safe volume <b>${fmt0(safeSum.ull)} L</b></small><div class="cap" role="img" aria-label="All tanks ${safeSum.safe ? Math.min(100, (sum('inventory') / safeSum.safe) * 100).toFixed(0) : 0} percent of safe volume"><i style="width:${safeSum.safe ? Math.min(100, (sum('inventory') / safeSum.safe) * 100).toFixed(1) : 0}%;background:var(--brand)"></i></div><small class="muted">${safeSum.safe ? Math.min(100, (sum('inventory') / safeSum.safe) * 100).toFixed(0) : 0}% of safe volume</small></div></div>
     <h2>Tanks</h2>
     <div class="toolbar" role="group" aria-label="Show tanks"><span class="muted">Show</span>${[['all', 'All tanks'], ['1', 'Phase 1'], ['2', 'Phase 2']].map(([k, n]) => `<button type="button" class="btn sm ${phaseF === k ? 'primary' : ''}" data-phase="${k}" aria-pressed="${phaseF === k}">${n}</button>`).join('')}<span class="muted">${L.length} tank${L.length === 1 ? '' : 's'} shown${phaseF === 'all' ? '' : ' · tanks that are in neither phase appear under All tanks'}</span></div>
     <div class="tanks-grid">${L.map(gaugeTile).join('')}</div>
-    <div class="grid two"><section class="panel"><div class="toolbar" style="margin-bottom:6px"><h2 class="grow" style="margin:0">Latest entries</h2><a href="#tmr-log">Open the log</a></div>${logTable(logRows().slice(0, 7), true)}</section>
-      <section class="panel"><h2>Needs attention (${issues.length})</h2>${issues.length ? `<div class="tablewrap"><table><tbody>${issues.map(({ l, s }) => `<tr class="clickable" data-go="#tmr-ledger-${l.tank.no}"><td><b>Tank ${l.tank.no}</b></td><td>${productChip(l.tank.product)}</td><td>${statusChip(s)}</td>
+    </div><aside class="ovside">
+<section class="panel attn"><h2>Needs attention (${issues.length})</h2>${issues.length ? `<div class="tablewrap"><table><tbody>${issues.map(({ l, s }) => `<tr class="clickable" data-go="#tmr-ledger-${l.tank.no}"><td><b>Tank ${l.tank.no}</b></td><td>${productChip(l.tank.product)}</td><td>${statusChip(s)}</td>
         <td class="muted">${s.key === 'check' ? `GL ${fmtPct(l.summary.glPct)}` : s.key === 'missing' ? `last reading ${esc(l.summary.lastSounding)}` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Nothing to check. Every tank has a reading and its gain/loss is within the limit.</p>'}
-        <p class="muted" style="margin:10px 0 0;font-size:12px">The ±${meta.glLimitPct}% limit is a placeholder. Ask your supervisor for the real one.</p></section></div>`;
+        <p class="muted" style="margin:10px 0 0;font-size:12px">The ±${meta.glLimitPct}% limit is a placeholder. Ask your supervisor for the real one.</p></section>
+<section class="panel ltentry"><div class="toolbar" style="margin-bottom:6px"><h2 class="grow" style="margin:0">Latest entries</h2><a href="#tmr-log">Open the log</a></div>${logTable(logRows().slice(0, 7), true)}</section>
+    </aside></div>`;
     $$('[data-phase]').forEach((b) => (b.onclick = () => { phaseF = b.dataset.phase; dashboard(); }));
     bindRowLinks();
   }
@@ -256,14 +282,15 @@
   const fileLinks = (e) => (e.files && e.files.length ? `<div class="att-links">${e.files.map((f) => `<a href="tmr_file.php?id=${f.id}" target="_blank" rel="noopener" title="${esc(f.name)} (${fileSize(f.size)})">&#128206; ${esc(f.name)}</a>`).join(' ')}</div>` : '');
   function logTable(rows, compact) {
     if (!rows.length) return '<div class="empty">Nothing matches. Clear a filter or search for something else.</div>';
-    return `<div class="tablewrap" ${compact ? '' : 'style="max-height:none"'}><table><thead><tr><th>Date</th><th>Time</th><th>Type</th><th>Tank</th><th>Particulars</th>${compact ? '' : '<th>Ticket</th><th>Customer</th><th>Plate</th><th>Driver</th><th>Authority / SO</th><th>Gantry</th><th>DR</th>'}<th class="num">AIR (L)</th><th class="num">15°C (L)</th>${compact ? '' : '<th class="num">Gain / (loss) 15°C</th><th>Source</th>'}</tr></thead><tbody>
+    const dash = '<span class="dim">—</span>';
+    return `<div class="dtwrap"><table class="dt ${compact ? 'cmp' : ''}"><thead><tr><th>${compact ? 'When' : 'Date'}</th>${compact ? '' : '<th>Time</th>'}<th>Type</th><th>Tank</th>${compact ? '' : '<th>Particulars</th>'}${compact ? '' : '<th>Ticket</th><th>Customer</th><th>Plate</th><th>Driver</th><th>Authority / SO</th><th>Gantry</th><th>DR</th>'}<th class="num">AIR (L)</th>${compact ? '' : '<th class="num">15°C (L)</th><th class="num">Gain / (loss) 15°C</th><th>Source</th>'}</tr></thead><tbody>
     ${rows.map((x) => {
-      const e = x.e, v = x.r, air = x.kind === 'sounding' ? v?.actual.air : e.volume, c15 = x.kind === 'sounding' ? v?.actual.c15 : e.volume * (e.vcf != null ? e.vcf : e.temp != null ? vcf(e.density, e.temp) : 1);
-      return `<tr class="${x.void ? 'voided' : ''} ${x.kind === 'sounding' ? 'sound' : ''}"><td>${esc(e.date)}</td><td>${esc(e.time || '')}</td><td><span class="chip ${x.kind === 'dispatch' ? 'info' : x.kind === 'sounding' ? 'ok' : 'missing'}">${KIND_LABEL[x.kind]}</span></td>
-      <td><a href="#tmr-ledger-${e.tank}">Tank ${e.tank}</a></td><td style="white-space:normal;min-width:220px">${particulars(x)}</td>
-      ${compact ? '' : `<td>${e.ticket ? '<b>#' + e.ticket + '</b>' : ''}</td><td>${esc(e.customer || '')}</td><td>${esc(e.plate || '')}</td><td>${esc(e.driver || '')}</td><td>${esc(e.authority || e.so || '')}</td><td>${esc(e.gantry || '')}</td><td class="muted">${esc(e.dr || '')}</td>`}
-      <td class="num">${fmt0(air)}</td><td class="num">${fmt0(c15)}</td>
-      ${compact ? '' : `<td class="num ${x.kind === 'sounding' ? glClass(v?.gl.c15) : ''}">${x.kind === 'sounding' && v ? fmtSigned(v.gl.c15) : ''}</td><td>${x.void ? '<span class="chip check">Voided</span>' : e.source === 'ticket' ? '<span class="chip ok">Auto</span>' + (e.provisional ? ' <span class="chip missing" title="No loading temperature on the ticket yet. The 15°C volume uses the tank\'s last sounding temperature.">est. temp</span>' : '') : e.source === 'legacy' ? '<span class="muted">Earlier</span>' : e.id && !String(e.id).startsWith('demo') ? 'Typed in' : '<span class="muted">Earlier</span>'}</td>`}</tr>`;
+      const e = x.e, v = x.r, snd = x.kind === 'sounding', out = OUT_TYPES.includes(e.type);
+      const air = snd ? v?.actual.air : e.volume, c15 = snd ? v?.actual.c15 : e.volume * (e.vcf != null ? e.vcf : e.temp != null ? vcf(e.density, e.temp) : 1);
+      return `<tr class="${x.void ? 'voided' : ''} ${snd ? 'sound' : ''}"><td><b>${compact ? esc(e.date.slice(5)) : esc(e.date)}</b>${compact ? `<div class="sub">${esc(e.time || '')}</div>` : ''}</td>${compact ? '' : `<td class="muted">${esc(e.time || '')}</td>`}<td>${compact ? typeIcon(x.kind) : typePill(x.kind)}</td><td>${tankPill(e.tank ? store.tank(e.tank)?.product || '' : '', e.tank)}</td>${compact ? '' : `<td class="wrapc">${particulars(x)}</td>`}
+      ${compact ? '' : `<td>${e.ticket ? '<b>#' + esc(e.ticket) + '</b>' : dash}</td><td>${esc(e.customer || '') || dash}</td><td>${esc(e.plate || '') || dash}</td><td>${esc(e.driver || '') || dash}</td><td>${esc(e.authority || e.so || '') || dash}</td><td>${esc(e.gantry || '') || dash}</td><td class="muted">${esc(e.dr || '') || dash}</td>`}
+      <td class="num strong ${snd ? '' : out ? 'outv' : 'inv'}">${snd ? '' : out ? '−' : '+'}${fmt0(air)}</td>
+      ${compact ? '' : `<td class="num muted">${fmt0(c15)}</td><td class="num">${snd && v ? glBadge(v.gl.c15) : ''}</td><td>${x.void ? '<span class="chip check">Voided</span>' : e.source === 'ticket' ? '<span class="chip ok">Auto</span>' + (e.provisional ? ' <span class="chip missing" title="No loading temperature on the ticket yet. The 15°C volume uses the tank\'s last sounding temperature.">est. temp</span>' : '') : e.source === 'legacy' ? '<span class="dim">Earlier</span>' : e.id && !String(e.id).startsWith('demo') ? '<span class="chip info">Typed in</span>' : '<span class="dim">Earlier</span>'}</td>`}</tr>`;
     }).join('')}</tbody></table></div>`;
   }
   function logPage() {
@@ -342,10 +369,10 @@
     m.remove(); document.body.style.overflow = '';
     if (!quiet && /^#tmr-(ops-|tanks-|sounding|receipt)/.test(location.hash)) location.hash = '#tmr-tanks';
   }
-  function formShell(title, intro, body) {
+  function formShell(title, intro, body, cls = '') {
     closeModal(true);
     const m = document.createElement('div'); m.id = 'modal'; m.className = 'modal-bg';
-    m.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-h"><h2>${esc(title)}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div><p class="muted">${intro}</p><form novalidate>${body}</form></div>`;
+    m.innerHTML = `<div class="modal ${cls}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-h"><h2>${esc(title)}</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>${intro ? `<p class="muted">${intro}</p>` : ''}<form novalidate>${body}</form></div>`;
     $('#tmr').appendChild(m); document.body.style.overflow = 'hidden';
     m.addEventListener('mousedown', (e) => { if (e.target === m) closeModal(); });
     $$('[data-close]', m).forEach((b) => (b.onclick = () => closeModal()));
@@ -463,31 +490,73 @@
   }
 
   function receipt(preTank) {
-    const form = formShell('Tank movement', 'Vessel receipt or tank to tank transfer. Dispatches (sales) are not typed here: loading tickets write them automatically.', `
-    <div class="tabs"><label><input type="radio" name="kind" value="receipt" checked> Vessel (ship)</label><label><input type="radio" name="kind" value="transfer"> Tank to tank</label></div>
-    <div class="row">${field('<span id="l1">Tank</span>', `<select id="r-tank" name="tank">${tankOptions(preTank || DATA.tanks[0].no)}</select>`)}
-      <span id="toWrap" hidden>${field('To tank', '<select id="r-to" name="to"></select>')}</span>
-      ${field('Date', `<input id="r-date" type="date" name="date" value="${meta.today}">`)}${field('Time', `<input id="r-time" type="time" name="time" value="${nowHM()}">`)}</div>
-    <div class="row" id="rcvFields">${field('Vessel', `<input id="r-vessel" name="vessel">`)}${field('Voyage no.', `<input id="r-voy" name="voyage">`)}</div>
-    <div class="row" id="qtyFields">${field('Qty before discharge (L)', `<input id="r-qb" name="qtyBefore" type="number" step="1" min="0">`)}${field('Qty remaining on board (L)', `<input id="r-qr" name="qtyRemain" type="number" step="1" min="0">`)}
-      ${field('Qty discharge (L)', `<input id="r-qd" name="qtyDischarge" type="number" readonly tabindex="-1">`, 'Qty before discharge − Qty remaining on board')}</div>
-    <div class="row" id="trFields" hidden>
-      ${field('<span id="l-o1">From tank: opening volume (L)</span>', `<input id="r-o1" name="open1" type="number" step="1" min="0">`, '<span id="h-o1"></span>')}${field('From tank: closing volume (L)', `<input id="r-c1" name="close1" type="number" readonly tabindex="-1">`, 'Opening − volume transferred')}
-      ${field('To tank: opening volume (L)', `<input id="r-o2" name="open2" type="number" step="1" min="0">`, '<span id="h-o2"></span>')}${field('To tank: closing volume (L)', `<input id="r-c2" name="close2" type="number" readonly tabindex="-1">`, 'Opening + volume transferred')}</div>
-    <div class="row">${field('Volume (L)', `<input id="r-vol" name="volume" type="number" step="1" min="1" required>`)}${field('Temperature (°C)', `<input id="r-temp" name="temp" type="number" step="0.1" required>`)}
-      ${field('Density @15°C', `<input id="r-dens" name="density" type="number" step="0.0001" required>`, '<span id="r-dhint"></span>')}${vcfBox()}</div>
-    <div class="att" id="attWrap"><div class="att-h">Attachments <small>PDF, JPG, PNG, Word or Excel · up to 5 MB each · up to 20 files</small></div>
-      <div id="attList"></div><button class="btn sm" type="button" id="attAdd" title="Add another file">+ Add file</button></div>
-    <div class="preview" id="pv"></div><div id="err" class="err" role="alert"></div>
-    <div class="actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-close>Cancel</button></div>`);
+    const svg = (p) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+    const ICON = {
+      ship: svg('<path d="M12 3v7"/><path d="M8 7h8"/><path d="M3 14l2 6h14l2-6-9-3z"/>'),
+      swap: svg('<path d="M3 12h13"/><path d="m12 6 6 6-6 6"/><path d="M21 4v16"/>'),
+      eye: svg('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>')
+    };
+    const fld = (label, input, hint = '', cls = '') => `<label class="${cls}">${label}${input}${hint ? `<small class="hint">${hint}</small>` : ''}</label>`;
+    const unit = (input, u) => `<span class="unit">${input}<i>${u}</i></span>`;
+    const EMPTY_PV = `<div class="tm-pv-empty"><span class="tm-pv-ico">${ICON.eye}</span><p><small>PREVIEW</small><span>Fill in the volume and temperature to see the standard volume.</span></p></div>`;
+    const form = formShell('Tank movement', '', `
+    <div class="tm-seg" role="radiogroup" aria-label="Movement type">
+      <label><input type="radio" name="kind" value="receipt" checked>${ICON.ship}<span>Vessel (ship)</span></label>
+      <label><input type="radio" name="kind" value="transfer">${ICON.swap}<span>Tank to tank</span></label></div>
+
+    <section class="tm-sec"><h3 id="h-route">Receiving tank and time</h3>
+      <div class="tm-route" id="routeGrid" data-k="receipt">
+        ${fld('<span id="l1">Tank</span>', `<select id="r-tank" name="tank">${tankOptions(preTank || DATA.tanks[0].no)}</select>`, '', 'tm-tank')}
+        <span class="tm-arrow" id="toArrow" hidden>→</span>
+        <span id="toWrap" hidden>${fld('To tank', '<select id="r-to" name="to"></select>')}</span>
+        ${fld('Date', `<input id="r-date" type="date" name="date" value="${meta.today}">`)}
+        ${fld('Time', `<input id="r-time" type="time" name="time" value="${nowHM()}">`, '', 'tm-time')}</div></section>
+
+    <section class="tm-sec" id="rcvFields"><h3>Vessel details</h3>
+      <div class="tm-row tm-c2">${fld('Vessel', '<input id="r-vessel" name="vessel" autocomplete="off">')}${fld('Voyage no.', '<input id="r-voy" name="voyage" autocomplete="off">')}</div></section>
+
+    <section class="tm-sec" id="qtyFields"><h3>Discharge</h3>
+      <div class="tm-row tm-c3">${fld('Qty before discharge (L)', '<input id="r-qb" name="qtyBefore" type="number" step="1" min="0" placeholder="0">')}${fld('Qty remaining on board (L)', '<input id="r-qr" name="qtyRemain" type="number" step="1" min="0" placeholder="0">')}
+        ${fld('Qty discharge (L)', '<input id="r-qd" name="qtyDischarge" type="number" readonly tabindex="-1" placeholder="0">')}</div></section>
+
+    <section class="tm-sec"><h3>Quantity and conditions</h3>
+      <div class="tm-row">${fld('<span id="l-vol">Volume received</span>', unit('<input id="r-vol" class="big" name="volume" type="number" step="1" min="1" placeholder="0" required>', 'L'))}</div>
+      <div class="tm-row tm-c3">${fld('Temperature', unit('<input id="r-temp" name="temp" type="number" step="0.1" required>', '°C'))}${fld('Density @15°C', '<input id="r-dens" name="density" type="number" step="0.0001" required>', '<span id="r-dhint"></span>')}${vcfBox()}</div></section>
+
+    <section class="tm-sec" id="trFields" hidden><h3>Tank readings</h3>
+      <div class="tm-cards">
+        <div class="tm-card"><div class="tm-ch"><b class="tm-tag from">FROM</b><span id="c-from"></span></div><small class="tm-book" id="h-o1"></small>
+          <div class="tm-row tm-c2">${fld('Opening (L)', '<input id="r-o1" name="open1" type="number" step="1" min="0" placeholder="0">')}${fld('Closing (L)', '<input id="r-c1" name="close1" type="number" readonly tabindex="-1" placeholder="0">')}</div></div>
+        <div class="tm-card"><div class="tm-ch"><b class="tm-tag to">TO</b><span id="c-to"></span></div><small class="tm-book" id="h-o2"></small>
+          <div class="tm-row tm-c2">${fld('Opening (L)', '<input id="r-o2" name="open2" type="number" step="1" min="0" placeholder="0">')}${fld('Closing (L)', '<input id="r-c2" name="close2" type="number" readonly tabindex="-1" placeholder="0">')}</div></div></div></section>
+
+    <section class="tm-sec att" id="attWrap"><h3>Attachments <small>PDF, JPG, PNG, Word or Excel · up to 5 MB each · up to 20 files</small></h3>
+      <div id="attList"></div><button class="btn sm" type="button" id="attAdd" title="Add another file">+ Add file</button></section>
+
+    <div class="preview tm-pv" id="pv"></div><div id="err" class="err tm-err" role="alert"></div>
+    <div class="tm-foot"><span class="tm-status" id="tm-status"></span>
+      <span class="tm-btns"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit">Save movement</button></span></div>`, 'tm');
     const kind = () => form.elements.kind.value, vf = vcfWire(form, () => update());
     const manual = {};                                  /* fields the user typed in themselves (they are no longer filled in automatically) */
     const setIf = (name, v) => { if (!manual[name] && document.activeElement !== form.elements[name]) form.elements[name].value = v === '' || v == null ? '' : Math.round(v); };
+    const tankLabel = (n) => { const t = store.tank(n); return t ? `Tank ${t.no} · ${t.product}` : '—'; };
+    const FIELDS = ['tank', 'to', 'date', 'time', 'vessel', 'qtyBefore', 'qtyRemain', 'volume', 'temp', 'density', 'vcf', 'open1', 'open2'];
+    /** Red border + message under each field that needs attention. */
+    const showFe = (fe) => FIELDS.forEach((n) => {
+      const el = form.elements[n], lb = el && el.closest('label'); if (!lb) return;
+      let s = $('.fe', lb); const msg = fe[n] || '';
+      if (msg && !s) { s = document.createElement('small'); s.className = 'fe'; s.setAttribute('role', 'alert'); lb.appendChild(s); }
+      if (s) { s.textContent = msg; s.hidden = !msg; }
+      lb.classList.toggle('bad', !!msg);
+    });
     const layout = () => {
       const k = kind(), from = store.tank(val(form, 'tank'));
       $('#attWrap').hidden = k !== 'receipt';
-      $('#toWrap').hidden = k !== 'transfer'; $('#rcvFields').hidden = k !== 'receipt'; $('#qtyFields').hidden = k !== 'receipt'; $('#trFields').hidden = k !== 'transfer';
+      $('#toWrap').hidden = $('#toArrow').hidden = k !== 'transfer'; $('#rcvFields').hidden = k !== 'receipt'; $('#qtyFields').hidden = k !== 'receipt'; $('#trFields').hidden = k !== 'transfer';
+      $('#routeGrid').dataset.k = k;
+      $('#h-route').textContent = k === 'transfer' ? 'Route and time' : 'Receiving tank and time';
       $('#l1').textContent = k === 'transfer' ? 'From tank' : 'Tank';
+      $('#l-vol').textContent = k === 'transfer' ? 'Volume transferred' : 'Volume received';
       if (k === 'transfer') form.elements.to.innerHTML = tankOptions(null, (t) => t.product === from.product && t.no !== from.no) || '<option value="">No other tank with this product</option>';
       manual.open1 = manual.open2 = false;
       const ld = lastOf(from.no, 'density'), lt = lastOf(from.no, 'temp');
@@ -509,29 +578,30 @@
     };
 
     function update() {
-      const ds = drafts(), d = ds[0], err = []; let pv = '';
+      const ds = drafts(), d = ds[0], err = [], fe = {}; let pv = '';
+      const had = () => err.length || Object.keys(fe).length;
       if (kind() === 'receipt') {                       /* ship side: discharge = before − remaining, and it fills the volume until the user types a different one */
         const qb = num(val(form, 'qtyBefore')), qr = num(val(form, 'qtyRemain')), ok = Number.isFinite(qb) && Number.isFinite(qr);
         form.elements.qtyDischarge.value = ok ? qb - qr : '';
         if (ok && !manual.volume && document.activeElement !== form.elements.volume) { form.elements.volume.value = qb - qr > 0 ? qb - qr : ''; d.volume = num(val(form, 'volume')); }
-        if (ok && qr > qb) err.push('Qty remaining on board cannot be more than Qty before discharge.');
-        if (!Number.isFinite(qb) || qb <= 0) err.push('Enter the Qty before discharge.');
-        if (!Number.isFinite(qr) || qr < 0) err.push('Enter the Qty remaining on board.');
+        if (!Number.isFinite(qb) || qb <= 0) fe.qtyBefore = 'Enter the Qty before discharge.';
+        if (!Number.isFinite(qr) || qr < 0) fe.qtyRemain = 'Enter the Qty remaining on board.';
+        if (ok && qr > qb) fe.qtyRemain = fe.qtyRemain || 'Qty remaining on board cannot be more than Qty before discharge.';
       }
 
-      if (!d.date) err.push('Pick a date.');
-      if (!Number.isFinite(d.volume) || d.volume <= 0) err.push('Enter the volume.');
-      if (!Number.isFinite(d.temp)) err.push('Enter the temperature.');
-      if (!Number.isFinite(d.density) || d.density < 0.5 || d.density > 1.1) err.push('Density should be between 0.500 and 1.100.');
-      if (!Number.isFinite(d.vcf) || d.vcf < 0.9 || d.vcf > 1.1) err.push('VCF should be between 0.9000 and 1.1000.');
-      if (kind() === 'transfer' && !ds[1].tank) err.push('Pick a destination tank.');
-      if (!err.length || Number.isFinite(d.volume)) {
+      if (!d.date) fe.date = 'Pick a date.';
+      if (!Number.isFinite(d.volume) || d.volume <= 0) fe.volume = 'Enter the volume.';
+      if (!Number.isFinite(d.temp)) fe.temp = 'Enter the temperature.';
+      if (!Number.isFinite(d.density) || d.density < 0.5 || d.density > 1.1) fe.density = 'Density should be between 0.500 and 1.100.';
+      if (!Number.isFinite(d.vcf) || d.vcf < 0.9 || d.vcf > 1.1) fe.vcf = 'VCF should be between 0.9000 and 1.1000.';
+      if (kind() === 'transfer' && !ds[1].tank) fe.to = 'Pick a destination tank.';
+      if (!had() || Number.isFinite(d.volume)) {
         const evs = [...store.events(), ...ds], books = [];
         for (const x of ds) {
           const t = store.tank(x.tank); if (!t) continue;
           const L = buildLedger(t, evs), row = L.rows.find((r) => r.ev === x); if (!row) continue;
           books.push(x.type === 'transfer_out' ? row.adjusted.air + (x.volume || 0) : x.type === 'transfer_in' ? row.adjusted.air - (x.volume || 0) : null);
-          if (err.length) continue;
+          if (had()) continue;
           if (L.rows.some((r) => r.adjusted.air < 0)) err.push(`Not enough fuel in Tank ${t.no}.`);
           if (L.rows.some((r) => r.adjusted.air > t.capacity)) err.push(`Tank ${t.no} cannot hold that much. It would reach ${fmt0(L.rows.reduce((m, r) => Math.max(m, r.adjusted.air), 0))} L and its capacity is ${fmt0(t.capacity)} L.`);
           if (t.safeFill && row.adjusted.air > t.safeFill && row.adjusted.air <= t.capacity) pv += `<div style="grid-column:1/-1" class="err">Tank ${t.no} would go above its safe fill volume (${fmt0(t.safeFill)} L, 95%).</div>`;
@@ -543,14 +613,18 @@
           $('#h-o1').textContent = books[0] != null ? `Book balance: ${fmt0(books[0])} L` : ''; $('#h-o2').textContent = books[1] != null ? `Book balance: ${fmt0(books[1])} L` : '';
           const o1 = num(val(form, 'open1')), o2 = num(val(form, 'open2')), v = d.volume;
           form.elements.close1.value = Number.isFinite(o1) && Number.isFinite(v) ? Math.round(o1 - v) : ''; form.elements.close2.value = Number.isFinite(o2) && Number.isFinite(v) ? Math.round(o2 + v) : '';
-          if (Number.isFinite(o1) && Number.isFinite(v) && o1 - v < 0) err.push('From tank opening volume is less than the volume transferred.');
+          if (Number.isFinite(o1) && Number.isFinite(v) && o1 - v < 0) fe.open1 = 'Opening is less than the volume transferred.';
           ds[0].openVol = o1; ds[0].closeVol = o1 - v; ds[1].openVol = o2; ds[1].closeVol = o2 + v;
         }
       }
-
+      if (kind() === 'transfer') { $('#c-from').textContent = tankLabel(ds[0].tank); $('#c-to').textContent = ds[1].tank ? tankLabel(ds[1].tank) : '—'; }
+      showFe(fe);
       $('#err').innerHTML = err.map(esc).join('<br>');
-      $('#pv').innerHTML = pv || '<div><span>Preview</span><b class="muted">fill in the volume and temperature</b></div>';
-      return err.length ? null : ds;
+      $('#pv').innerHTML = pv || EMPTY_PV;
+      const n = Object.keys(fe).length, bad = n || err.length, st = $('#tm-status');
+      st.className = 'tm-status ' + (bad ? 'bad' : 'ok');
+      st.innerHTML = `<i>${bad ? '!' : '✓'}</i>` + (n ? `${n} field${n > 1 ? 's' : ''} need${n > 1 ? '' : 's'} your attention` : err.length ? 'Fix the issue above to save' : 'Ready to save');
+      return bad ? null : ds;
     }
 
     form.oninput = (e) => { const n = e.target && e.target.name; if (n === 'volume' || n === 'open1' || n === 'open2') manual[n] = e.target.value !== ''; vf.input(e); update(); };
@@ -805,23 +879,126 @@
     btn.disabled = false; btn.textContent = label;
   }
 
+  /* =====================================================================
+     REPORT: six tabs. The Excel export (below) is unchanged and still writes the full workbook.
+     ===================================================================== */
+  function repBalance(P, order) {
+    const all = Object.values(P), sm = (k) => all.reduce((a, o) => a + o[k], 0);
+    return `<p class="lead">Stock and ullage by product.</p>
+      <div class="grid cards">${order.map((p) => { const o = P[p], th = thru(p), pc0 = Math.min(100, o.capacity ? (o.inventory / o.capacity) * 100 : 0);
+        return `<section class="card rp p-${p}"><div class="name">${productChip(p)}<span>${o.tanks} ${o.tanks === 1 ? 'tank' : 'tanks'}</span></div>
+          <div class="big">${fmt0(o.inventory)} <small style="font:400 13px var(--font);white-space:nowrap">L in stock</small></div><div class="fillbar"><i style="width:${pc0.toFixed(1)}%"></i></div>
+          <dl class="kv"><dt>Ullage</dt><dd>${fmt0(o.ullage)} L</dd><dt>Tank capacity</dt><dd>${fmt0(o.capacity)} L</dd><dt>Gain / loss</dt><dd class="${glClass(o.gl)}">${fmtSigned(o.gl)} L (${fmtPct(o.glPct)})</dd>
+          ${p === 'CME' ? '' : `<dt>Daily thruput</dt><dd>${th ? fmt0(th) + ' L' : '—'}</dd><dt>Days of supply</dt><dd>${th ? fmt1(o.handled / th) + ' days' : '—'}</dd>`}</dl></section>`; }).join('')}
+        <section class="card rp tot"><div class="name"><span>All products</span></div><div class="big">${fmt0(sm('inventory'))} <small style="font:400 13px var(--font);white-space:nowrap">L in stock</small></div><div class="fillbar"><i style="width:${Math.min(100, sm('capacity') ? (sm('inventory') / sm('capacity')) * 100 : 0).toFixed(1)}%"></i></div>
+          <dl class="kv"><dt>Ullage</dt><dd>${fmt0(sm('ullage'))} L</dd><dt>Tank capacity</dt><dd>${fmt0(sm('capacity'))} L</dd><dt>Gain / loss</dt><dd class="${glClass(sm('gl'))}">${fmtSigned(sm('gl'))} L</dd></dl></section></div>
+      <p class="muted" style="font-size:12px">Days of supply = volume handled ÷ daily thruput, the way your sheet works it out.</p>`;
+  }
+
+  /* Gains & losses: the Excel "GAINS AND LOSSES SUMMARY" sheet, same columns in the same order */
+  function repSummary(L, notes) {
+    const lim = meta.glLimitPct, tot = { pipe: 0, inv: 0, hand: 0, gl: 0, eff: 0, after: 0 }, P = productTotals(L), bad = L.filter((l) => tankStatus(l.summary, meta).key !== 'ok').length, order = PRODS.filter((p) => P[p]);
+    const rows = L.map((l) => { const s = l.summary, k = l.tank, st = tankStatus(s, meta), has = s.soundings > 0, slope = has ? slopeAt(k, s.lastMm || 0) : null;
+      tot.pipe += k.lineFill || 0; tot.inv += s.inventory; tot.hand += s.handled15; tot.gl += s.gl15; tot.eff += s.deflEffect; tot.after += s.glAfterDeflection;
+      return `<tr class="pr p-${esc(k.product)}"><td class="stk c1"><b>${k.no}</b>${st.key === 'ok' ? '' : `<span class="flag" title="${esc(st.label)}">!</span>`}</td><td class="stk c2">${esc(k.product)}</td>${numTd(k.lineFill || 0)}${numTd(s.inventory, 'strong')}${numTd(s.handled15)}${glTd(s.gl15)}${pcTd(s.glPct)}
+        ${numTd(k.refCalib)}${numTd(has ? k.refCalib - s.lastDeflection : null)}${numTd(has ? s.lastDeflection : null)}${numTd(slope)}${numTd(s.deflEffect)}${glTd(s.glAfterDeflection, 'yl')}${pcTd(s.handled15 ? (s.glAfterDeflection / s.handled15) * 100 : 0, 'yl')}
+        <td><input class="note-in" data-note="${k.no}" value="${esc(notes[k.no] || '')}" placeholder="Add a remark" aria-label="Remark for tank ${k.no}"></td></tr>`; }).join('');
+    return `<div class="stats flow" style="margin-bottom:14px"><div><span>Total gain / loss</span><b class="${glClass(tot.gl)}">${fmtSigned(tot.gl)}</b><small>liters at 15°C</small></div>
+      ${order.map((p) => `<div class="p-${p}"><span>${esc(p)}</span><b class="${glClass(P[p].gl)}">${fmtSigned(P[p].gl)}</b><small>${fmtPct(P[p].glPct)}</small></div>`).join('')}
+      <div><span>Tanks to check</span><b class="${bad ? 'loss' : ''}">${bad}</b><small>over ±${lim}% or no reading</small></div></div>
+    <div class="dtwrap sxw"><table class="dt sx"><thead>
+      <tr class="grp"><th colspan="3">Tank</th><th colspan="4" class="g-bl">Book vs actual</th><th colspan="5">Deflection check</th><th colspan="2" class="g-yl">After deflection</th><th></th></tr>
+      <tr><th class="stk c1">Tank</th><th class="stk c2">Product</th><th class="num">Line fill</th><th class="num g-bl">Inventory</th><th class="num g-bl">Volume handled</th><th class="num g-bl">GL</th><th class="num g-bl">%</th>
+        <th class="num">Calibration ref. height</th><th class="num">Ref. height sounding</th><th class="num">Deflection</th><th class="num">Volume in mm</th><th class="num">Volume effect</th><th class="num g-yl">GL</th><th class="num g-yl">%</th><th>Remarks</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr class="total"><td class="stk c1" colspan="2">TOTAL</td>${numTd(tot.pipe)}${numTd(tot.inv)}${numTd(tot.hand)}${glTd(tot.gl)}${pcTd(tot.hand ? (tot.gl / tot.hand) * 100 : 0)}<td></td><td></td><td></td><td></td>${numTd(tot.eff)}${glTd(tot.after)}${pcTd(tot.hand ? (tot.after / tot.hand) * 100 : 0)}<td></td></tr></tfoot></table></div>
+    <p class="muted" style="font-size:12px">Same columns as the GAINS AND LOSSES SUMMARY sheet. Row colours show the product. Red numbers are losses. "!" marks a tank over the ±${lim}% limit or with no reading; the limit is a placeholder until you have the real one. Scroll sideways to see all columns; Tank and Product stay in place.</p>`;
+  }
+
+  function repProducts(L) {
+    const P = productTotals(L), order = PRODS.filter((p) => P[p]), t = { pipe: 0, inv: 0, hand: 0, gl: 0 }, mx = Math.max(...order.map((p) => Math.abs(P[p].glPct)), 0.0001);
+    const rows = order.map((p) => { const o = P[p], pipe = L.filter((l) => l.tank.product === p).reduce((a, l) => a + (l.tank.lineFill || 0), 0);
+      t.pipe += pipe; t.inv += o.inventory; t.hand += o.handled; t.gl += o.gl;
+      return `<tr class="pr p-${p}"><td class="strong">${esc(p)}</td>${numTd(pipe)}${numTd(o.inventory, 'strong')}${numTd(o.handled)}${glTd(o.gl)}${pcTd(o.glPct)}<td><div class="gbar wide"><i class="${glClass(o.gl)}" style="width:${((Math.abs(o.glPct) / mx) * 50).toFixed(0)}%;${o.gl < 0 ? 'right:50%;left:auto' : 'left:50%'}"></i><b></b></div></td></tr>`; }).join('');
+    return `<p class="lead">The SUMMARY block of your sheet: one line per product, then the total.</p>
+      <div class="dtwrap"><table class="dt"><thead><tr><th>Product</th><th class="num">Line fill</th><th class="num">Inventory</th><th class="num">Volume handled</th><th class="num">GL</th><th class="num">%</th><th>Loss ◂ ▸ Gain</th></tr></thead><tbody>${rows}</tbody>
+        <tfoot><tr class="total"><td>TOTAL</td>${numTd(t.pipe)}${numTd(t.inv)}${numTd(t.hand)}${glTd(t.gl)}${pcTd(t.hand ? (t.gl / t.hand) * 100 : 0)}<td></td></tr></tfoot></table></div>`;
+  }
+
+  function repDaily(L) {
+    const ln = localNotes(), day = repDay || meta.reportDate, first = meta.reportDate.slice(0, 8) + '01';
+    let ti = 0, th = 0, tg = 0;
+    const rows = L.map((l) => { const s = l.summary, rs = l.rows.filter((r) => r.ev.date === day), prior = l.rows.filter((r) => r.ev.date <= day), snd = rs.find((r) => r.ev.type === 'sounding'), moved = rs.some((r) => r.ev.type !== 'sounding'),
+        inv = prior.length ? prior[prior.length - 1].adjusted.air : null, gl = snd ? snd.gl.c15 : null, no = l.tank.no, tt = ln['tt:' + no] || '', rm = ln['dr:' + day + ':' + no] || '';
+      if (inv != null) ti += inv; th += s.handled15; if (gl != null) tg += gl;
+      return `<tr><td class="muted" style="white-space:nowrap">${esc(new Date(day + 'T00:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).replace(/ /g, '-'))}</td><td class="strong">${tankPill(l.tank.product, no)}</td><td>${productChip(l.tank.product)}</td>${numTd(inv, 'strong')}${numTd(s.handled15)}${snd ? glTd(gl) : '<td class="num"><span class="chip missing">No sounding</span></td>'}${pcTd(gl != null && s.handled15 ? (gl / s.handled15) * 100 : null)}
+        <td><select class="sel" data-ds="${no}" aria-label="Status of tank ${no}"><option value="">—</option>${['DEAD', 'MOTHER'].map((o) => `<option ${tt === o ? 'selected' : ''}>${o}</option>`).join('')}</select></td>
+        <td><div class="rmk"><span class="chip ${moved ? 'info' : 'missing'}">${moved ? 'MOVING' : 'NON MOVING'}</span><input class="note-in" data-dr="${esc(day)}|${no}" value="${esc(rm)}" placeholder="Add a remark" aria-label="Remark for tank ${no} on ${esc(day)}"></div></td></tr>`; }).join('');
+    return `<div class="toolbar daybar"><b>Date</b><button class="btn sm" type="button" id="d-prev" aria-label="Previous day" ${day <= first ? 'disabled' : ''}>‹</button><input type="date" id="rd" value="${esc(day)}" min="${first}" max="${esc(meta.reportDate)}"><button class="btn sm" type="button" id="d-next" aria-label="Next day" ${day >= meta.reportDate ? 'disabled' : ''}>›</button>
+        ${day === meta.reportDate ? '<span class="chip ok">Report date</span>' : '<button class="btn sm" type="button" id="d-today">Back to report date</button>'}<span class="muted">Gain or loss found by each tank's sounding on this day. Status and remarks are yours to fill in.</span></div>
+      <div class="dtwrap"><table class="dt dly"><thead><tr><th>Date</th><th>Tank</th><th>Product</th><th class="num">Inventory</th><th class="num">Volume handled</th><th class="num">G/L</th><th class="num">%</th><th>Status</th><th>Remarks</th></tr></thead><tbody>${rows}</tbody>
+        <tfoot><tr class="total"><td colspan="3">TOTAL</td>${numTd(ti)}${numTd(th)}${glTd(tg)}${pcTd(th ? (tg / th) * 100 : 0)}<td></td><td></td></tr></tfoot></table></div>
+      <p class="muted" style="font-size:12px">Inventory is each tank's balance at the end of the day. Volume handled is for the month so far, as in your sheet. DEAD and MOTHER are tank tags. Status and remarks on this tab are saved in this browser only.</p>`;
+  }
+
+  /* Short key under the forecast table: what the two settings mean and what each status means */
+  const fcLegend = (lead, safe) => `<div class="fclegend"><b class="fl-t">Legend</b>
+      <p><b>Order lead time (${lead} days)</b> = how long a delivery takes to arrive after you order it.</p>
+      <p><b>Safety stock (${safe} days)</b> = spare days of fuel to keep as a cushion, in case the delivery is late or sales jump.</p>
+      <div class="fl-row"><span class="fl-b check"><b>Order now</b>0 to ${lead} days left</span>${safe > 0 ? `<span class="fl-b missing"><b>Order soon</b>${lead + 1} to ${lead + safe} days left</span>` : ''}<span class="fl-b ok"><b>OK</b>more than ${lead + safe} days left</span></div>
+      ${safe > 0 ? `<p>Example: a product with ${lead + 1} days left is more than the ${lead} days a delivery takes, so you can still order in time, but it is inside your ${safe}-day cushion. Status: <span class="chip missing">Order soon</span></p>` : ''}</div>`;
+
+  /* Days left: how long each product lasts at the recent selling pace, and when to order */
+  function repForecast(L) {
+    const P = productTotals(L), order = PRODS.filter((p) => P[p]), N = localNotes(), lead = Number(N['fc:lead'] ?? 7), safe = Number(N['fc:safe'] ?? 3), asOf = meta.reportDate;
+    const sales = {}; L.forEach((l) => l.rows.forEach((r) => { if (r.disp && r.ev.date <= asOf) { const p = l.tank.product; (sales[p] = sales[p] || {})[r.ev.date] = ((sales[p] || {})[r.ev.date] || 0) + r.disp.air; } }));
+    const rows = order.map((p) => { const days = Object.keys(sales[p] || {}).sort().slice(-7), avg = days.length ? days.reduce((a, d) => a + sales[p][d], 0) / days.length : 0, o = P[p], left = avg ? o.inventory / avg : null;
+      const runOut = left != null ? isoAdd(asOf, Math.floor((left * 7) / 6)) : null, orderBy = runOut ? isoAdd(runOut, -lead) : null, safeVol = L.filter((l) => l.tank.product === p).reduce((a, l) => a + safeOf(l.tank), 0), toSafe = Math.max(0, safeVol - o.inventory);
+      const st = left == null ? { k: 'none', t: 'No sales yet' } : left <= lead ? { k: 'check', t: 'Order now' } : left <= lead + safe ? { k: 'missing', t: 'Order soon' } : { k: 'ok', t: 'OK' };
+      return { p, avg, left, runOut, orderBy, toSafe, st, inv: o.inventory }; });
+    const maxLeft = 30;
+    return `<p class="lead">How many days each product lasts if sales stay at the recent pace, and the date to order by.</p>
+      <div class="toolbar"><label style="flex-direction:row;align-items:center;gap:8px">Order lead time <input type="number" min="0" max="60" id="fc-lead" value="${lead}" style="width:70px"> days</label>
+        <label style="flex-direction:row;align-items:center;gap:8px">Safety stock <input type="number" min="0" max="60" id="fc-safe" value="${safe}" style="width:70px"> days</label><span class="muted">Lead time is how long a delivery takes to arrive.</span></div>
+      <div class="dtwrap"><table class="dt"><thead><tr><th>Product</th><th class="num">In stock (L)</th><th class="num">Average daily thruput (L)</th><th>Days left</th><th>Runs out</th><th>Order by</th><th>Status</th><th class="num">Order to reach safe volume (L)</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr class="pr p-${r.p}"><td class="strong">${esc(r.p)}</td>${numTd(r.inv, 'strong')}${numTd(r.avg || null)}
+        <td><div class="fc"><div class="fcbar" role="img" aria-label="${r.left != null ? r.left.toFixed(1) + ' days left' : 'no sales'}"><i class="${r.st.k}" style="width:${r.left != null ? Math.min(100, (r.left / maxLeft) * 100).toFixed(0) : 0}%"></i><u style="left:${Math.min(100, (lead / maxLeft) * 100).toFixed(1)}%" title="Lead time"></u></div><b>${r.left != null ? fmt1(r.left) : '–'}</b></div></td>
+        <td>${esc(r.runOut || '–')}</td><td><b>${esc(r.orderBy || '–')}</b></td><td><span class="chip ${r.st.k}">${r.st.t}</span></td>${numTd(r.toSafe || null)}</tr>`).join('')}</tbody></table></div>
+      <p class="muted" style="font-size:12px">Average daily thruput is the average of the last 7 days that product was sold. Days left counts working days (Monday to Saturday). The thin line on each bar is your lead time. The last column is the room left up to each tank's safe volume. The two settings above are saved in this browser only.</p>
+      ${fcLegend(lead, safe)}`;
+  }
+
+  /* Month vs last month: this month is live. Last month shows once a month has been closed here, so no made-up figures are shown. */
+  function repCompare(L) {
+    const P = productTotals(L), order = PRODS.filter((p) => P[p]), { m } = RD(), cap = (x) => x.charAt(0) + x.slice(1).toLowerCase(), cur = cap(MONTHS[m - 1]), prev = cap(MONTHS[(m + 10) % 12]);
+    const rows = order.map((p) => ({ p, sold: L.filter((l) => l.tank.product === p).reduce((a, l) => a + l.summary.dispatched.air, 0), close: P[p].inventory, gl: P[p].gl }));
+    const none = '<td class="num"><span class="dim">–</span></td>', mx = Math.max(...rows.map((r) => r.sold), 1);
+    return `<p class="lead">${cur} so far. ${prev} appears next to it once a month has been closed here.</p>
+      <div class="dtwrap"><table class="dt"><thead><tr class="grp"><th></th><th colspan="2">Sold (L)</th><th colspan="2">Closing stock (L)</th><th colspan="2">Gain / loss (L)</th></tr>
+        <tr><th>Product</th><th class="num">${cur}</th><th class="num">${prev}</th><th class="num">${cur}</th><th class="num">${prev}</th><th class="num">${cur}</th><th class="num">${prev}</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr class="pr p-${r.p}"><td class="strong">${esc(r.p)}</td>${numTd(r.sold, 'strong')}${none}${numTd(r.close, 'strong')}${none}${glTd(r.gl)}${none}</tr>`).join('')}</tbody></table></div>
+      <h2 style="margin-top:20px">Sold this month</h2>
+      <div class="pairs">${rows.map((r) => `<div class="p-${r.p}"><b>${esc(r.p)}</b><div class="pb"><span>${cur}</span><div class="bar"><i style="width:${((r.sold / mx) * 100).toFixed(1)}%"></i></div><em>${fmt0(r.sold)}</em></div></div>`).join('')}</div>`;
+  }
+
+  const RTABS = [['balance', 'Stock & ullage'], ['summary', 'Gains & losses'], ['products', 'Product summary'], ['daily', 'Daily G/L'], ['forecast', 'Forecast & reorder'], ['compare', 'Month vs last']];
   function report(arg) {
-    const L = DATA.tanks, sel = /^tank-(\d+)$/.test(arg || '') ? Number(arg.slice(5)) : null, tab = sel ? 'tank' : arg === 'summary' ? 'summary' : 'balance';
-    const g = tab === 'tank' ? tankGrid(sel) : tab === 'summary' ? sumGrid() : invGrid();
+    if (/^tank-\d+$/.test(arg || '')) { location.replace('#tmr-ledger-' + arg.slice(5)); return; }
+    const tab = RTABS.some((t) => t[0] === arg) ? arg : 'balance', L = ledgers(), P = productTotals(L), order = PRODS.filter((p) => P[p]), notes = store.notes();
+    const body = { balance: () => repBalance(P, order), summary: () => repSummary(L, notes), products: () => repProducts(L), daily: () => repDaily(L), forecast: () => repForecast(L), compare: () => repCompare(L) }[tab]();
     main().innerHTML = `
-    <div class="toolbar"><div class="grow"><h1>Report</h1><span class="muted">${esc(meta.period)} · as of ${esc(meta.reportDate)} </span></div>
+    <div class="toolbar"><div class="grow"><h1>Report</h1><span class="muted">${esc(meta.period)} · as of ${esc(meta.reportDate)}</span></div>
       <button class="btn primary" id="xl" type="button">Export to Excel</button></div>
-    <div class="tabsbar"><a href="#tmr-report-balance" class="${tab === 'balance' ? 'on' : ''}">Inventory balance</a><a href="#tmr-report-summary" class="${tab === 'summary' ? 'on' : ''}">Gains &amp; losses summary</a>
-      <a href="#tmr-report-tank-${sel || L[0].no}" class="${tab === 'tank' ? 'on' : ''}">Tank movement</a></div>
-    ${tab === 'tank' ? `<div class="toolbar"><label style="flex-direction:row;align-items:center;gap:8px">Tank <select id="rt">${tankOptions(sel)}</select></label>
-      <span class="muted">One sheet per tank, with the same column groups as the Excel sheet.</span></div>` : ''}
-    ${gridHtml(g)}
-    <p class="muted" style="font-size:12px">The Excel file has all sheets: INVENTORY BALANCE, SUMMARY and one sheet for each of the ${L.length} tanks. ${tab === 'balance' ? 'Daily thruput is typed in here (the numbers come from your sheet). Day supply = volume handled ÷ daily thruput, the way your sheet works it out.' : ''}${tab === 'summary' ? 'Type the reason for a gain or loss in the remarks column. It is saved here and goes into the Excel file. ' : ''}</p>`;
+    <nav class="tabsbar" aria-label="Report sections">${RTABS.map(([k, l]) => `<a href="#tmr-report-${k}" class="${tab === k ? 'on' : ''}" ${tab === k ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>
+    ${body}`;
     $('#xl').onclick = (e) => exportExcel(e.currentTarget);
-    stickGrid(); if (document.fonts && document.fonts.ready) document.fonts.ready.then(stickGrid);
-    const rt = $('#rt'); if (rt) rt.onchange = () => (location.hash = '#tmr-report-tank-' + rt.value);
-    $$('[data-thru]').forEach((i) => (i.onchange = () => { store.setNote('thru:' + i.dataset.thru, i.value); report(arg); }));
+    const go = (d) => { repDay = d; report(arg); };
+    const rdd = $('#rd'); if (rdd) rdd.onchange = () => rdd.value && go(rdd.value);
+    const pv = $('#d-prev'), nx = $('#d-next'), td = $('#d-today'); if (pv) pv.onclick = () => go(isoAdd(repDay || meta.reportDate, -1)); if (nx) nx.onclick = () => go(isoAdd(repDay || meta.reportDate, 1)); if (td) td.onclick = () => go('');
     $$('[data-note]').forEach((i) => (i.onchange = () => { store.setNote(i.dataset.note, i.value); toast('Remark saved.'); }));
+    $$('[data-dr]').forEach((i) => (i.onchange = () => { const [d, t] = i.dataset.dr.split('|'); setLocalNote('dr:' + d + ':' + t, i.value); toast('Remark saved.'); }));
+    $$('[data-ds]').forEach((i) => (i.onchange = () => { setLocalNote('tt:' + i.dataset.ds, i.value); toast('Status saved.'); }));
+    ['lead', 'safe'].forEach((k) => { const i = $('#fc-' + k); if (i) i.onchange = () => { setLocalNote('fc:' + k, i.value); report(arg); }; });
   }
 
   /* =====================================================================
