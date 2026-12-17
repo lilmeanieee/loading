@@ -190,6 +190,10 @@ function tmr_imp_parse(array $sheets, array &$errors): array {
             foreach ($srows as $rn => $r) {
                 $cell = function (string $k) use ($r, $cm) { return isset($cm[$k]) ? ($r[$cm[$k]] ?? null) : null; };
                 $where = $sn . ' row ' . $rn . ': ';
+                /* a row with nothing typed in it (only the automatic Liters formula) is not data */
+                $typed = false;
+                foreach (array_keys($cm) as $k) { if (trim((string)$cell($k)) !== '') { $typed = true; break; } }
+                if (!$typed) { continue; }
                 if (tmr_imp_is_example($cell('date'))) { continue; }
                 $date = tmr_imp_date($cell('date'));
                 if ($date === null) { $errors[] = $where . 'Date is missing or not a valid date.'; continue; }
@@ -233,6 +237,10 @@ function tmr_imp_parse(array $sheets, array &$errors): array {
             foreach ($mrows as $rn => $r) {
                 $cell = function (string $k) use ($r, $cm) { return isset($cm[$k]) ? ($r[$cm[$k]] ?? null) : null; };
                 $where = $mn . ' row ' . $rn . ': ';
+                /* only the automatic VCF formula = not data */
+                $typed = false;
+                foreach (array_keys($cm) as $k) { if (trim((string)$cell($k)) !== '') { $typed = true; break; } }
+                if (!$typed) { continue; }
                 if (tmr_imp_is_example($cell('date'))) { continue; }
                 $date = tmr_imp_date($cell('date'));
                 if ($date === null) { $errors[] = $where . 'Date is missing or not a valid date.'; continue; }
