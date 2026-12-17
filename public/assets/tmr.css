@@ -1465,3 +1465,60 @@
   #tmr .tm-row.tm-c3{ grid-template-columns:minmax(0,1fr) }
   #tmr .tm-cards{ grid-template-columns:minmax(0,1fr) }
 }
+/* ---- Tables that scroll inside themselves (the page does not have to scroll to the bottom) ---- */
+#tmr .dtwrap.scrolly { max-height: calc(100dvh - 300px); min-height: 260px; }
+#tmr .dtwrap.sxw.scrolly,
+#tmr .rpt .dtwrap.scrolly { max-height: calc(100dvh - 385px); }
+#tmr .tablewrap.scrolly,
+#tmr .panel .tablewrap.scrolly { max-height: calc(100dvh - 340px); min-height: 220px; }
+#tmr .tablewrap.ledgerwrap { max-height: calc(100dvh - 380px); min-height: 260px; }
+#tmr .dtwrap.scrolly table.dt thead th { z-index: 3; }
+
+/* ---- Report: header date ---- */
+#tmr .rp-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+#tmr .rp-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 99px; font: 600 12.5px var(--font); white-space: nowrap; }
+#tmr .rp-chip.period { background: var(--nav); color: #fff; text-transform: uppercase; letter-spacing: .09em; }
+#tmr .rp-chip.asof { background: var(--panel); border: 1px solid var(--line2); color: var(--muted); }
+#tmr .rp-chip.asof b { color: var(--ink); font-weight: 700; }
+#tmr .rp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 28%, transparent); }
+
+/* ---- Report: solid colours instead of pastel tints ---- */
+#tmr .rpt table.dt thead th { background: #102a38; color: #eaf2f7; border-bottom: 0; }
+#tmr .rpt table.dt thead th.g-bl { background: #0b6684; }
+#tmr .rpt table.dt thead th.g-yl { background: #0d6b64; }
+#tmr .rpt table.dt tr.grp th { background: #2b4558; color: #fff; border-left: 1px solid rgba(255,255,255,.18); border-bottom: 0; }
+#tmr .rpt table.dt tr.grp th.g-bl { background: var(--brand); }
+#tmr .rpt table.dt tr.grp th.g-yl { background: #0f766e; }
+#tmr .rpt table.dt tr.grp th:first-child { border-left: 0; }
+#tmr .rpt table.dt tbody td { background: var(--panel); }
+#tmr .rpt table.dt tbody tr:nth-child(even) td { background: #f5f8fa; }
+#tmr .rpt table.dt tbody tr.pr td { background: var(--panel); }
+#tmr .rpt table.dt tbody tr.pr:nth-child(even) td { background: #f5f8fa; }
+#tmr .rpt table.dt tbody tr.pr td:first-child { box-shadow: inset 6px 0 0 var(--c, var(--muted)); }
+#tmr .rpt table.dt.sx tbody td.stk { background-color: var(--panel); background-image: none; }
+#tmr .rpt table.dt.sx tbody tr:nth-child(even) td.stk { background-color: #f5f8fa; }
+#tmr .rpt table.dt.sx tbody td.c1 { box-shadow: inset 6px 0 0 var(--c, var(--muted)); padding-left: 18px; }
+#tmr .rpt table.dt tbody tr:hover td,
+#tmr .rpt table.dt tbody tr.pr:hover td,
+#tmr .rpt table.dt.sx tbody tr:hover td.stk { background: #e3edf3; }
+#tmr .rpt table.dt td.yl { background-image: none; font-weight: 600; }
+#tmr .rpt table.dt tfoot td,
+#tmr .rpt table.dt.sx tfoot td.stk { background: #0e2231; color: #fff; border-top: 0; }
+#tmr .rpt table.dt tfoot td.loss { color: #ff9b94; }
+#tmr .rpt .card.rp { border-top: 4px solid var(--c, var(--brand)); }
+#tmr .rpt .card.rp.tot { border-top-color: var(--nav); }
+#tmr .rpt .card.rp .fillbar i { background: var(--c, var(--brand)); }
+#tmr .rpt .card.rp.tot .fillbar i { background: var(--nav); }
+#tmr .rpt .stats.flow > div:first-child { box-shadow: inset 0 4px 0 var(--nav); }
+#tmr .rpt .stats.flow > div[class*="p-"] { box-shadow: inset 0 4px 0 var(--c); }
+#tmr .rpt .chip.ok { background: var(--ok); color: #fff; }
+#tmr .rpt .chip.check { background: var(--bad); color: #fff; }
+#tmr .rpt .chip.missing { background: #a35a00; color: #fff; }
+#tmr .rpt .chip.none { background: #5c6b78; color: #fff; }
+#tmr .rpt .chip.info { background: var(--brand); color: #fff; }
+#tmr .rpt .fclegend .fl-b.check { background: var(--bad); color: #fff; }
+#tmr .rpt .fclegend .fl-b.missing { background: #a35a00; color: #fff; }
+#tmr .rpt .fclegend .fl-b.ok { background: var(--ok); color: #fff; }
+#tmr .rpt .fcbar i.missing { background: #a35a00; }
+#tmr .rpt .daybar { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+#tmr .rpt .daybar input[type=date] { font-weight: 600; }
