@@ -283,11 +283,16 @@ function tks_int($v): int { $d = preg_replace('/\D/', '', (string)$v); return $d
 function tks_path(string $n): string { return APP_DATA . '/' . $n; }
 
 function tks_locked(callable $fn) {
+    /* Already inside the lock in this request (ticket save -> TMR -> planner sync): just run it.
+       Opening the lock file a second time would make the request wait for itself forever. */
+    static $held = false;
+    if ($held) { return $fn(); }
     if (!is_dir(APP_DATA)) { @mkdir(APP_DATA, 0775, true); }
     $fp = fopen(tks_path('.lock_tanks'), 'c');
     if (!$fp) { throw new RuntimeException('Cannot open tank lock file.'); }
     flock($fp, LOCK_EX);
-    try { return $fn(); } finally { flock($fp, LOCK_UN); fclose($fp); }
+    $held = true;
+    try { return $fn(); } finally { $held = false; flock($fp, LOCK_UN); fclose($fp); }
 }
 
 /* ---- blend configuration ------------------------------------------------ */

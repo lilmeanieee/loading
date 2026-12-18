@@ -252,7 +252,9 @@ class LoadingTicketController extends LegacyController
                                 if ($tuErr === '' && !$tuRows) { $tuErr = 'Enter the top up liters for at least one compartment.'; }
                                 if ($tuErr !== '') { lt_flash($tuErr, 'err'); lt_redirect($tuBack); }
                                 ksort($tuRows);
-                                lt_topup_record($tuTruck, $tuRows, $tuUser);
+                                $tuTicket = (int)($_POST['ticket_no'] ?? 0);
+                                if ($tuTicket > 0 && !in_array($tuTicket, array_map('intval', array_column(lt_topup_tickets($tuPlate), 'ticket_no')), true)) { lt_flash('That loading ticket does not belong to truck ' . $tuPlate . '.', 'err'); lt_redirect($tuBack); }
+                                lt_topup_record($tuTruck, $tuRows, $tuUser, $tuTicket);
                                 sec_audit('TRUCK_TOPUP_RECORDED', 'SUCCESS', $tuUid, ['target_type' => 'truck', 'target_id' => $tuPlate, 'liters' => array_sum($tuRows)]);
                                 lt_flash('Top up recorded: ' . number_format(array_sum($tuRows)) . ' L across ' . count($tuRows) . ' compartment' . (count($tuRows) === 1 ? '' : 's') . '.');
                             } elseif ($a === 'truck_nov') {

@@ -1335,6 +1335,7 @@ suggestCompartmentSealEnd(true);
       .tu-nums{font-variant-numeric:tabular-nums}.tu-vol{color:var(--ok-ink);font-weight:800}.tu-zero{color:var(--muted)}
       .tu-actions{display:flex;gap:6px;flex-wrap:nowrap}
       .tu-empty{text-align:center;color:var(--muted);padding:36px 12px!important;text-transform:none!important}
+      .tu-prove{display:block;margin-top:4px;font-weight:800;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--bad-ink)}
       .tu-pill{display:inline-block;font-weight:800;font-size:11.5px;letter-spacing:.06em;padding:3px 9px;border-radius:4px;text-transform:uppercase}
       .tu-pill.active{background:var(--ok-bg);color:var(--ok-ink)}.tu-pill.suspended{background:var(--warn-bg);color:var(--warn-ink)}.tu-pill.banned{background:var(--bad-bg);color:var(--bad-ink)}.tu-pill.inactive{background:#e5e7eb;color:#4b5563}
       .tu-until{display:block;font-size:11.5px;color:var(--warn-ink);margin-top:3px;text-transform:none;font-weight:600}
@@ -1463,6 +1464,7 @@ suggestCompartmentSealEnd(true);
        @if ($canTopup && $tuOk)<tr><td class="rowh">New top up (L)</td><?php foreach ($tuCaps as $i => $c) { echo '<td class="entry" id="cell-' . (int)$i . '"><div class="tu-amt"><input class="tu-in" name="topup[' . (int)$i . ']" inputmode="numeric" autocomplete="off" placeholder="0" aria-label="New top up in compartment ' . (int)$i . ', liters"><span>L</span></div></td>'; } ?></tr>@endif
       </tbody></table></div>
       <p class="tu-totalline">Total volume: <b class="tu-nums">{{ number_format(array_sum($tuCaps)) }} L</b></p>
+      @if ($canTopup && $tuOk)<p class="tu-totalline"><label for="tuTicket">Loading ticket: </label><select id="tuTicket" name="ticket_no" style="border:1px solid var(--line);border-radius:6px;padding:8px 10px;background:var(--surface);font-weight:700">@foreach (lt_topup_tickets($tuP) as $tk9)<option value="{!! (int)$tk9['ticket_no'] !!}">#{!! (int)$tk9['ticket_no'] !!}{{ !empty($tk9['ticket_date']) ? ' - ' . date('M j, Y', strtotime($tk9['ticket_date'])) : '' }}</option>@endforeach<option value="0">No ticket</option></select></p>@endif
       <div class="tu-summary">
        <div class="tu-stat hl"><small>New top up (this entry)</small><strong id="sNew">0 L</strong></div>
        <div class="tu-stat"><small>Compartments topped up</small><strong id="sCount">0</strong></div>
@@ -1486,6 +1488,7 @@ suggestCompartmentSealEnd(true);
        if(!drv.value){e.preventDefault();alert('Select the driver for this top up.');drv.focus();return;}
        ins.forEach(function(i){if(val(i)>0){lines.push('Compartment '+i.name.replace(/\D/g,'')+':  +'+fmt(val(i))+' L');}});
        if(!lines.length){e.preventDefault();return;}
+       var tk=document.getElementById('tuTicket');lines.push(tk.value==='0'?'No loading ticket':'Loading ticket '+tk.options[tk.selectedIndex].text);
        if(!confirm('Record this top up for truck '+plate+(dn()?' / '+dn():'')+'?\n\n'+lines.join('\n')+'\n\nTotal: '+fmt(sum().t)+' L')){e.preventDefault();}});
      })();
      </script>@endif
@@ -1497,6 +1500,7 @@ suggestCompartmentSealEnd(true);
         $fYr = (int)($_GET['year'] ?? 0); if ($fYr < 2000 || $fYr > 2100) { $fYr = 0; }
         $tuYears = lt_topup_years(); if ($fYr && !in_array($fYr, $tuYears, true)) { $tuYears[] = $fYr; rsort($tuYears); }
         $tuCounts = lt_topup_counts($fYr, $fMo); $tuOverall = lt_topup_overall($fYr, $fMo);
+        $tuLargest = lt_topup_largest();
         $tuMonths = [1 => 'January', 2 => 'February', 3 => 'March', 4 => 'April', 5 => 'May', 6 => 'June', 7 => 'July', 8 => 'August', 9 => 'September', 10 => 'October', 11 => 'November', 12 => 'December'];
         $tuPeriod = ($fMo || $fYr) ? trim(($fMo ? $tuMonths[$fMo] : '') . ' ' . ($fYr ?: '')) : 'All time';
         $tuFiltered = $sq !== '' || $fSt !== '' || $fTd !== '' || $fAc !== '' || $fMo || $fYr;
@@ -1521,6 +1525,8 @@ suggestCompartmentSealEnd(true);
         $tuV = (int)($tuTodayAll[$tuPk]['total'] ?? 0);
         if (($fSt !== '' && !isset($tuHasSt[$fSt])) || ($fAc !== '' && strcasecmp((string)$tr['account'], $fAc) !== 0) || ($fTd === 'with' && $tuV <= 0) || ($fTd === 'none' && $tuV > 0)) { continue; }
         $cnt++; $tuPillRow = $tuActRow ?: $tr;
+        /* Tolerance is 0.1% of the truck capacity, per transaction: one top up over it (not equal) = subject to proving. Status only. */
+        $tuProve = ($tuLargest[$tuPk] ?? 0) * 1000 > array_sum(lt_active($tr)) && ($tuLargest[$tuPk] ?? 0) > 0;
         /* Driver-only sanctions: the truck stays Active, the note under the status says which driver cannot load. */
         $tuDrvNote = '';
         if ($tuOk) { foreach ($tuRows as $tx3) { if (in_array($tx3['status'], ['SUSPENDED', 'BANNED'], true) && (($tx3['sanction']['scope'] ?? '') === 'DRIVER')) { $tuDrvNote .= '<span class="tu-until">Driver ' . h($tx3['driver']) . ' ' . ($tx3['status'] === 'BANNED' ? 'banned' : 'suspended until ' . h(date('M j, Y', strtotime((string)($tx3['sanction']['until_date'] ?? ''))))) . '</span>'; } } }
@@ -1534,7 +1540,7 @@ suggestCompartmentSealEnd(true);
         if (count($tuRows) > 1) { $lastD = strtoupper(trim(lt_topup_last_driver($tr['plate']))); if ($lastD !== '') { foreach ($tuRows as $tx3) { if (strtoupper(trim((string)$tx3['driver'])) === $lastD) { $tuNovDef = (string)$tx3['key']; break; } } } }
         if ($tuNovDef === '') { $tuNovDef = (string)(($tuActRow ?: $tr)['key']); } ?>
       <tr><td><b>#{{ $cnt }}</b></td><td><b>{{ $tr['plate'] }}</b></td><td>{{ $tr['account'] }}</td><td>{{ $tr['hauler'] }}</td><td>{!! implode('<br>', array_map('h', $tuDrv)) !!}</td>
-       <td class="num tu-vol tu-nums">{{ number_format(array_sum(lt_active($tr))) }} L</td><td class="num tu-nums {!! ($tuOverall[$tuPk] ?? 0) ? 'tu-vol' : 'tu-zero' !!}">{{ number_format($tuOverall[$tuPk] ?? 0) }} L</td><td class="num tu-nums {!! ($tuCounts[$tuPk] ?? 0) ? 'tu-vol' : 'tu-zero' !!}">{{ number_format($tuCounts[$tuPk] ?? 0) }}</td><td>{!! $tuPill($tuPillRow) !!}{!! $tuDrvNote !!}</td>
+       <td class="num tu-vol tu-nums">{{ number_format(array_sum(lt_active($tr))) }} L</td><td class="num tu-nums {!! ($tuOverall[$tuPk] ?? 0) ? 'tu-vol' : 'tu-zero' !!}">{{ number_format($tuOverall[$tuPk] ?? 0) }} L</td><td class="num tu-nums {!! ($tuCounts[$tuPk] ?? 0) ? 'tu-vol' : 'tu-zero' !!}">{{ number_format($tuCounts[$tuPk] ?? 0) }}</td><td>{!! $tuPill($tuPillRow) !!}@if ($tuProve)<span class="tu-prove">- Subject to proving tank loading</span>@endif{!! $tuDrvNote !!}</td>
        <td><div class="tu-actions">@if ($tuOk)<a class="tu-btn" href="{{ $self }}?tab=topup&show={!! urlencode($tuPillRow['key']) !!}">Top Up</a>@else<button type="button" class="tu-btn" disabled title="Truck is {{ strtolower($tr['status']) }}">Top Up</button>@endif
         @if ($canNov)@if ($tuOk)<button type="button" class="tu-btn danger tu-act" data-act="nov" data-key="{{ $tuPillRow['key'] }}" data-plate="{{ $tr['plate'] }}" data-hauler="{{ $tr['hauler'] }}" data-drivers="{{ json_encode($tuNovD) }}" data-default="{{ $tuNovDef }}" title="Notice of Violation">NOV</button>@endif @if ($tuSL)<button type="button" class="tu-btn gray tu-act" data-act="react" data-key="{{ $tuPillRow['key'] }}" data-plate="{{ $tr['plate'] }}" data-sanctions="{{ json_encode($tuSL) }}">Reactivate</button>@endif @endif</div></td></tr>
      @endforeach

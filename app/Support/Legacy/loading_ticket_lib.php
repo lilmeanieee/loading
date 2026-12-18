@@ -1332,6 +1332,8 @@ if ($candidateSo !== '') {
             volume INT UNSIGNED NOT NULL,
             PRIMARY KEY (entry_id, comp_no)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        /* The loading ticket a top up belongs to (older entries stay empty). */
+        if (!$db->query("SHOW COLUMNS FROM truck_topup_entries LIKE 'ticket_no'")->fetch()) { $db->exec('ALTER TABLE truck_topup_entries ADD COLUMN ticket_no INT NULL'); }
         /* First run only: carry over top ups saved by earlier versions (table truck_topups, which is left untouched). */
         if ($fresh) {
             try {
@@ -1357,12 +1359,18 @@ if ($candidateSo !== '') {
         }
     }
     /* Save one "Record Top Up": $items = [compNo => liters > 0]. Returns the entry id. */
-    function lt_topup_record(array $truck, array $items, string $user): int {
+    /* The truck's latest loading tickets, newest first (for the Top Up form and to check what it posts). */
+    function lt_topup_tickets(string $plate): array {
+        $st = pafuel_db()->prepare('SELECT ticket_no, ticket_date FROM loading_tickets WHERE plate = ? AND ticket_no IS NOT NULL ORDER BY ticket_no DESC LIMIT 10');
+        $st->execute([lt_plate($plate)]);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
+    }
+    function lt_topup_record(array $truck, array $items, string $user, int $ticketNo = 0): int {
         lt_topup_init(); $db = pafuel_db(); $now = lt_now()->format('Y-m-d H:i:s');
         /* Double click / resend guard: the same user sending the same liters for the same plate within 15 seconds is the same entry. */
         $since = lt_now(); $since->modify('-15 seconds');
-        $last = $db->prepare("SELECT id FROM truck_topup_entries WHERE plate = ? AND created_by = ? AND created_at >= ? ORDER BY id DESC LIMIT 1");
-        $last->execute([lt_plate($truck['plate']), lt_text($user, 60), $since->format('Y-m-d H:i:s')]);
+        $last = $db->prepare("SELECT id FROM truck_topup_entries WHERE plate = ? AND created_by = ? AND created_at >= ? AND COALESCE(ticket_no, 0) = ? ORDER BY id DESC LIMIT 1");
+        $last->execute([lt_plate($truck['plate']), lt_text($user, 60), $since->format('Y-m-d H:i:s'), $ticketNo]);
         $lid = (int)$last->fetchColumn();
         if ($lid > 0) {
             $cur = []; $new = [];
@@ -1374,8 +1382,8 @@ if ($candidateSo !== '') {
         }
         $db->beginTransaction();
         try {
-            $db->prepare("INSERT INTO truck_topup_entries (plate, driver, account, hauler, created_by, created_at) VALUES (?,?,?,?,?,?)")
-               ->execute([lt_plate($truck['plate']), lt_text((string)$truck['driver'], 80), lt_text((string)$truck['account'], 160), lt_text((string)$truck['hauler'], 160), lt_text($user, 60), $now]);
+            $db->prepare("INSERT INTO truck_topup_entries (plate, driver, account, hauler, created_by, created_at, ticket_no) VALUES (?,?,?,?,?,?,?)")
+               ->execute([lt_plate($truck['plate']), lt_text((string)$truck['driver'], 80), lt_text((string)$truck['account'], 160), lt_text((string)$truck['hauler'], 160), lt_text($user, 60), $now, $ticketNo ?: null]);
             $id = (int)$db->lastInsertId(); $ii = $db->prepare("INSERT INTO truck_topup_items (entry_id, comp_no, volume) VALUES (?,?,?)");
             foreach ($items as $c => $v) { $ii->execute([$id, (int)$c, (int)$v]); }
             $db->commit();
@@ -1383,6 +1391,12 @@ if ($candidateSo !== '') {
         return $id;
     }
     /* Today's top ups only (Manila time): [plate => ['total' => int, 'comps' => [compNo => liters]]]. Starts again every day. */
+    /* [plate => liters of its LARGEST single top up, all time]. Compared with the truck's tolerance (0.1% of its capacity). */
+    function lt_topup_largest(): array {
+        $o = [];
+        foreach (pafuel_db()->query('SELECT plate, MAX(total) v FROM (SELECT e.id, e.plate, SUM(i.volume) total FROM truck_topup_entries e JOIN truck_topup_items i ON i.entry_id = e.id GROUP BY e.id, e.plate) x GROUP BY plate') as $r) { $o[(string)$r['plate']] = (int)$r['v']; }
+        return $o;
+    }
     /* [plate => top up volume in liters] for a month and / or year (0 = any, so overall) */
     function lt_topup_overall(int $year = 0, int $month = 0): array {
         lt_topup_init(); $w = []; $a = [];

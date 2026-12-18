@@ -20,7 +20,7 @@
 
 require_once __DIR__ . '/tmr_files.php';      /* vessel receipt attachments (files on disk, path in tmr_event_files) */
 
-const TMR2_GL_LIMIT_PCT = 0.5;
+const TMR2_GL_LIMIT_PCT = 0.2;
 
 /* ---------------------------------------------------------------------------------------------
    MATH (same rules as the Excel TMR and tmr.js)
@@ -173,6 +173,11 @@ function tmr2_month_label(string $monthStart): string {
     return $months[(int)substr($monthStart, 5, 2) - 1] . ' ' . substr($monthStart, 0, 4);
 }
 
+/* Daily G/L tab: Status (key = tt:TANK, a tank tag) and Remarks (key = dr:DATE:TANK). The table is created on first use. */
+function tmr2_daily_note_table(PDO $db): void {
+    $db->exec('CREATE TABLE IF NOT EXISTS tmr_daily_note (note_key VARCHAR(80) PRIMARY KEY, note_value VARCHAR(255) NOT NULL, updated_by VARCHAR(60) NOT NULL, updated_at DATETIME NOT NULL)');
+}
+
 /* Remarks (key = tank no) and daily thruput (key = thru:PRODUCT) for the report month. */
 function tmr2_notes(string $reportDate): array {
     $db = pafuel_db();
@@ -184,6 +189,10 @@ function tmr2_notes(string $reportDate): array {
     $st = $db->prepare("SELECT p.code, pp.daily_thruput_l FROM tmr_period_product pp JOIN tmr_product p ON p.product_id = pp.product_id WHERE pp.period_month = ?");
     $st->execute([$month]);
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) { $notes['thru:' . $r['code']] = (string)(int)$r['daily_thruput_l']; }
+    tmr2_daily_note_table($db);
+    $st = $db->prepare("SELECT note_key, note_value FROM tmr_daily_note WHERE note_key LIKE 'tt:%' OR note_key LIKE 'fc:%' OR note_key LIKE ?");
+    $st->execute(['dr:' . substr($reportDate, 0, 7) . '-%']);
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) { $notes[$r['note_key']] = (string)$r['note_value']; }
     return $notes;
 }
 
@@ -205,6 +214,110 @@ function tmr2_apply_tank_store(array $tanks): array {
     return $tanks;
 }
 
+/* Fills the Log columns of ticket sales from their source records, at read time (so older sales are filled too, no new columns):
+   Customer = the ticket's Hauling Company, Gantry = Gantry / Bay, Authority + S.O. = the Authority of the ticket, DR = lt_docs.
+   A lookup that fails leaves the column blank; it never stops the TMR page. */
+function tmr2_add_ticket_details(array $events): array {
+    $nos = [];
+    foreach ($events as $e) { if (!empty($e['ticket'])) { $nos[(int)$e['ticket']] = (int)$e['ticket']; } }
+    if (!$nos) { return $events; }
+    $rows = function (string $sql, array $args): array {
+        try { $st = pafuel_db()->prepare($sql); $st->execute(array_values($args)); return $st->fetchAll(PDO::FETCH_ASSOC); }
+        catch (Throwable $e) { error_log('PA FUEL TMR ticket details: ' . $e->getMessage()); return []; }
+    };
+    $marks = function (array $a): string { return implode(',', array_fill(0, count($a), '?')); };
+
+    $tickets = []; $authIds = [];
+    foreach ($rows('SELECT ticket_no, data_json FROM loading_tickets WHERE ticket_no IN (' . $marks($nos) . ')', $nos) as $r) {
+        $t = json_decode((string)$r['data_json'], true);
+        if (!is_array($t)) { continue; }
+        $tickets[(int)$r['ticket_no']] = $t;
+        if (!empty($t['authority_id'])) { $authIds[(string)$t['authority_id']] = (string)$t['authority_id']; }
+    }
+    $auths = [];
+    if ($authIds) {
+        foreach ($rows('SELECT request_id, data_json FROM authority_requests WHERE request_id IN (' . $marks($authIds) . ')', $authIds) as $r) {
+            $a = json_decode((string)$r['data_json'], true);
+            if (is_array($a)) { $auths[(string)$r['request_id']] = $a; }
+        }
+    }
+    $drs = [];                                                   /* ticket no => company index => DR number */
+    foreach ($rows("SELECT ticket_no, co_idx, dr_no FROM lt_docs WHERE doc_type = 'DR' AND ticket_no IN (" . $marks($nos) . ') ORDER BY co_idx', $nos) as $r) {
+        $drs[(int)$r['ticket_no']][(int)$r['co_idx']] = (int)$r['dr_no'];
+    }
+    /* Top ups linked to these tickets, split onto the tanks the same way the ticket blended that compartment.
+       Display only (a truck shortage): it never changes a tank balance, the totals or GL %. */
+    $short = [];                                                 /* ticket no => tank no => liters */
+    foreach ($rows('SELECT e.ticket_no, i.comp_no, SUM(i.volume) v FROM truck_topup_entries e JOIN truck_topup_items i ON i.entry_id = e.id WHERE e.ticket_no IN (' . $marks($nos) . ') GROUP BY e.ticket_no, i.comp_no', $nos) as $r) {
+        $no = (int)$r['ticket_no']; $v = (int)$r['v'];
+        $comp = null;
+        foreach ((array)($tickets[$no]['blend']['comps'] ?? []) as $c) { if ((int)($c['comp'] ?? 0) === (int)$r['comp_no']) { $comp = $c; break; } }
+        if (!$comp || (int)($comp['load'] ?? 0) < 1) { continue; }
+        foreach ((array)($tickets[$no]['blend']['lines'] ?? []) as $ln) {
+            if (($ln['product'] ?? '') !== $comp['product']) { continue; }
+            $src = (int)round($v * (int)$comp['source_qty'] / (int)$comp['load']);
+            $main = (int)$ln['product_tank'];
+            $short[$no][$main] = ($short[$no][$main] ?? 0) + $v - $src;
+            $total = array_sum(array_column((array)($ln['sources'] ?? []), 'qty'));
+            $left = $src;
+            foreach (array_values((array)($ln['sources'] ?? [])) as $k => $s) {
+                $part = $k === count($ln['sources']) - 1 || $total < 1 ? $left : (int)round($src * (int)$s['qty'] / $total);
+                $short[$no][(int)$s['tank']] = ($short[$no][(int)$s['tank']] ?? 0) + $part;
+                $left -= $part;
+            }
+        }
+    }
+    $names = ['R95' => 'PREMIUM R95', 'R91' => 'UNLEADED R91', 'ADO' => 'DIESEL'];
+
+    foreach ($events as &$e) {
+        $no = (int)($e['ticket'] ?? 0);
+        if (!isset($tickets[$no])) { continue; }
+        $t = $tickets[$no];
+
+        /* which products this tank gave on this ticket (as the product tank, or as the Ethanol / CME source) */
+        $codes = [];
+        foreach ((array)($t['blend']['lines'] ?? []) as $ln) {
+            $used = [(int)($ln['product_tank'] ?? 0)];
+            foreach ((array)($ln['sources'] ?? []) as $s) { $used[] = (int)($s['tank'] ?? 0); }
+            if (in_array((int)$e['tank'], $used, true)) { $codes[(string)$ln['product']] = (string)$ln['product']; }
+        }
+
+        /* Control No., S.O. No. and company index: only for the companies that take those products */
+        $ctl = []; $so = []; $cis = [];
+        $req = $auths[(string)($t['authority_id'] ?? '')] ?? null;
+        if ($req) {
+            $cos = !empty($req['companies']) ? array_values((array)$req['companies']) : [$req];
+            foreach ($cos as $ci => $co) {
+                foreach ((array)($co['products'] ?? []) as $p) {
+                    $code = (string)($p['code'] ?? '');
+                    if ($code === '') { $n = strtoupper((string)($p['product'] ?? '')); $code = strpos($n, 'R95') !== false ? 'R95' : (strpos($n, 'R91') !== false ? 'R91' : 'ADO'); }   /* older requests */
+                    if ((int)($p['volume'] ?? 0) < 1 || ($codes && !isset($codes[$code]))) { continue; }
+                    $cis[$ci] = true;
+                    $c = trim((string)($co['control_no'] ?? $req['control_no'] ?? ''));
+                    if ($c !== '') { $ctl[$c] = $c; }
+                    $s = trim((string)($p['so_no'] ?? ''));
+                    if ($s !== '') { $so[$s] = $s; }
+                }
+            }
+        }
+
+        $customer = trim((string)($t['hauler'] ?? ''));
+        if ($customer !== '') { $e['customer'] = $customer; }
+        $gantry = trim((string)($t['gantry_bc'] ?? ''));
+        if ($gantry !== '') { $e['gantry'] = $gantry; }
+        $authority = $ctl ? implode(', ', $ctl) : trim((string)($t['authority_control_no'] ?? ''));
+        if ($authority === '') { $authority = trim((string)($t['authority'] ?? '')); }
+        if ($authority !== '') { $e['authority'] = $authority; }
+        if ($so) { $e['so'] = implode(', ', $so); }
+        $dr = $cis ? array_intersect_key($drs[$no] ?? [], $cis) : ($drs[$no] ?? []);
+        if ($dr) { $e['dr'] = implode('/', $dr); }
+        foreach ($codes as $code) { $e['products'][] = $names[$code] ?? $code; }
+        if (!empty($short[$no][(int)$e['tank']])) { $e['topup'] = $short[$no][(int)$e['tank']]; }
+    }
+    unset($e);
+    return $events;
+}
+
 /* Everything the TMR page needs. Same shape as the old tmr_boot(), so tmr.js does not change. */
 function tmr2_boot(): array {
     $tanks = tmr2_tanks();
@@ -216,9 +329,8 @@ function tmr2_boot(): array {
     $tanks = tmr2_apply_tank_store($tanks);
     $today = date('Y-m-d');
     $events = tmr2_events(tmr2_current_month() ?? tmr2_month_start($today));      /* one month at a time, like one Excel workbook */
-    $report = '';                                           /* report date = latest sounding of the month (else its latest entry, else today) */
-    foreach ($events as $e) { if ($e['type'] === 'sounding' && $e['date'] > $report) { $report = $e['date']; } }
-    if ($report === '') { foreach ($events as $e) { if ($e['date'] > $report) { $report = $e['date']; } } }
+    $report = '';                                           /* report date = latest entry of the month, of any type (else today) */
+    foreach ($events as $e) { if ($e['date'] > $report) { $report = $e['date']; } }
     if ($report === '') { $report = $today; }
     $months = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
     $mm = (int)substr($report, 5, 2);
@@ -226,7 +338,8 @@ function tmr2_boot(): array {
     foreach ($cal as $no => $list) { $calOut[(string)$no] = $list; }
     return [
         'meta' => ['company' => 'PA FUEL 118', 'period' => $months[$mm - 1] . ' ' . substr($report, 0, 4), 'reportDate' => $report, 'today' => $today, 'glLimitPct' => TMR2_GL_LIMIT_PCT],
-        'tanks' => $tanks, 'cal' => (object)$calOut, 'events' => $events, 'notes' => (object)tmr2_notes($report),
+        'tanks' => $tanks, 'cal' => (object)$calOut, 'events' => tmr2_add_ticket_details($events), 'prevEvents' => tmr2_events(date('Y-m-01', strtotime(substr($report, 0, 7) . '-01 -1 month'))),   /* for Month vs last */
+        'notes' => (object)tmr2_notes($report),
     ];
 }
 
@@ -462,6 +575,15 @@ function tmr2_set_note(string $key, string $value, string $user): void {
     $key = trim($key);
     if (!preg_match('/^[A-Za-z0-9:_.-]{1,80}$/', $key)) { throw new InvalidArgumentException('Bad note key.'); }
     $db = pafuel_db();
+    if (($key === 'fc:lead' || $key === 'fc:safe') && $value !== '' && (!ctype_digit(trim($value)) || (int)$value > 60)) { throw new InvalidArgumentException('Enter 0 to 60 days.'); }
+    if (preg_match('/^(fc:lead|fc:safe|tt:\d+|dr:\d{4}-\d{2}-\d{2}:\d+)$/', $key)) {
+        tmr2_daily_note_table($db);
+        $value = mb_substr(trim($value), 0, 255);
+        if ($value === '') { $db->prepare('DELETE FROM tmr_daily_note WHERE note_key = ?')->execute([$key]); return; }
+        $db->prepare('INSERT INTO tmr_daily_note (note_key, note_value, updated_by, updated_at) VALUES (?, ?, ?, NOW()) ON DUPLICATE KEY UPDATE note_value = VALUES(note_value), updated_by = VALUES(updated_by), updated_at = NOW()')
+           ->execute([$key, $value, mb_substr($user, 0, 60)]);
+        return;
+    }
     $month = tmr2_current_month() ?? tmr2_month_start(date('Y-m-d'));
     $db->prepare("INSERT IGNORE INTO tmr_period (period_month, status) VALUES (?, 'open')")->execute([$month]);
     $ps = $db->prepare("SELECT status FROM tmr_period WHERE period_month = ?");

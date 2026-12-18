@@ -64,7 +64,12 @@ class TmrController extends LegacyController
                                 $q->execute([$attId]); $eid = (int)$q->fetchColumn();
                                 $ferr = $eid > 0 ? tmr_files_attach($eid, $attFiles, $user) : 'The vessel receipt could not be found.';
                                 if ($ferr !== null) { $r['warn'] = trim(($r['warn'] ?? '') . ' The vessel receipt was saved, but its files were not: ' . $ferr); }
-                                else { sec_audit('TMR_FILES_ADDED', 'SUCCESS', $user, ['target_type' => 'tmr', 'count' => count($attFiles)]); }
+                                else {
+                                    sec_audit('TMR_FILES_ADDED', 'SUCCESS', $user, ['target_type' => 'tmr', 'count' => count($attFiles)]);
+                                    /* send the saved file links back so the page can show them without a reload */
+                                    $r['filesFor'] = $attId;
+                                    $r['files'] = tmr_files_map([$eid])[$eid] ?? [];
+                                }
                             }
                         }
                         $out($r, $r['ok'] ? 200 : 422);
@@ -89,6 +94,44 @@ class TmrController extends LegacyController
                 error_log('PA FUEL TMR api: ' . $e->getMessage());
                 $out(['ok' => false, 'error' => 'Server error.'], 500);
             }
+        });
+    }
+
+    /* GET /tmr_template.php: the import template, with the hidden "Calibration" sheet filled from the database
+       so the Liters column converts Dip (mm) with the current tank tables. */
+    public function template(Request $request)
+    {
+        $this->boot();
+        require_once app_path('Support/Legacy/tmr_core.php');
+        return $this->run($request, function () {
+            app_require_admin();
+            $cal = tmr2_cal();
+            $tmp = tempnam(sys_get_temp_dir(), 'tmr');
+            copy(public_path('assets/TMR_Import_Template.xlsx'), $tmp);
+            /* one column per tank number (A = tank 1), one row per 10 mm */
+            $last = $cal ? max(array_keys($cal)) : 0;
+            $deep = $cal ? max(array_map('count', $cal)) : 0;
+            $xml = '';
+            for ($i = 0; $i < $deep; $i++) {
+                $xml .= '<row r="' . ($i + 1) . '">';
+                for ($no = 1; $no <= $last; $no++) {
+                    if (!isset($cal[$no][$i])) { continue; }
+                    $col = $no > 26 ? chr(64 + intdiv($no - 1, 26)) . chr(65 + ($no - 1) % 26) : chr(64 + $no);
+                    $xml .= '<c r="' . $col . ($i + 1) . '"><v>' . (int)$cal[$no][$i] . '</v></c>';
+                }
+                $xml .= '</row>';
+            }
+            $zip = new \ZipArchive();
+            if ($zip->open($tmp) !== true) { http_response_code(500); echo 'Could not build the template.'; pf_exit(); }
+            $zip->addFromString('xl/worksheets/sheet3.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' . $xml . '</sheetData></worksheet>');
+            $zip->close();
+            header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+            header('Content-Disposition: attachment; filename="TMR_Import_Template.xlsx"');
+            header('Content-Length: ' . filesize($tmp));
+            header('Cache-Control: no-store');
+            readfile($tmp);
+            @unlink($tmp);
+            pf_exit();
         });
     }
 
