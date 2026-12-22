@@ -124,6 +124,16 @@ class TmrController extends LegacyController
             $zip = new \ZipArchive();
             if ($zip->open($tmp) !== true) { http_response_code(500); echo 'Could not build the template.'; pf_exit(); }
             $zip->addFromString('xl/worksheets/sheet3.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' . $xml . '</sheetData></worksheet>');
+            /* the certificates' "Average Liters per mm" (1-9 extra mm): one column per tank, rows 1 to 9 */
+            $pmXml = [];
+            foreach (tmr2_permm() as $no => $list) {
+                $col = $no > 26 ? chr(64 + intdiv($no - 1, 26)) . chr(65 + ($no - 1) % 26) : chr(64 + $no);
+                foreach ($list as $mmx => $lit) { $pmXml[$mmx][] = '<c r="' . $col . $mmx . '"><v>' . (int)$lit . '</v></c>'; }
+            }
+            ksort($pmXml);
+            $pmRows = '';
+            foreach ($pmXml as $mmx => $cells) { $pmRows .= '<row r="' . $mmx . '">' . implode('', $cells) . '</row>'; }
+            $zip->addFromString('xl/worksheets/sheet4.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' . $pmRows . '</sheetData></worksheet>');
             $zip->close();
             header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
             header('Content-Disposition: attachment; filename="TMR_Import_Template.xlsx"');

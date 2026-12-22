@@ -26,9 +26,12 @@
   /** Dip (mm) -> liters (AIR). Straight-line interpolation between the 10 mm rows, which is what the TMR gives. */
   function volumeFromSounding(t, mm) {
     const c = CAL[t.no], i = Math.floor(mm / 10);
-    if (!(mm > 0)) return c[0];
+    if (!(mm > 0)) return 0;            /* 0 mm = an empty tank, counted as 0 L (as on the inventory sheet) */
     if (i >= c.length - 1) return c[c.length - 1];
-    return c[i] + (c[i + 1] - c[i]) * (mm - 10 * i) / 10;
+    /* The certificate's "Average Liters per mm" box (what the inventory sheet uses): the row below + the table amount for the extra mm. */
+    const extra = mm - 10 * i, pm = (BOOT.permm || {})[t.no];
+    if (pm && extra > 0 && Math.abs(extra - Math.round(extra)) < 1e-9 && pm[Math.round(extra)] != null) return c[i] + pm[Math.round(extra)];
+    return c[i] + (c[i + 1] - c[i]) * extra / 10;
   }
   /** Liters per mm around a dip level (local slope of the table). */
   const slopeAt = (t, mm) => { const c = CAL[t.no], i = Math.min(Math.max(0, Math.floor(mm / 10)), c.length - 2); return (c[i + 1] - c[i]) / 10; };
@@ -950,7 +953,7 @@
     let ti = 0, th = 0, tg = 0;
     const rows = L.map((l) => {
       const s = l.summary, rs = l.rows.filter((r) => r.ev.date === day), prior = l.rows.filter((r) => r.ev.date <= day), snd = rs.find((r) => r.ev.type === 'sounding'), moved = rs.some((r) => r.ev.type !== 'sounding'),
-        inv = prior.length ? prior[prior.length - 1].adjusted.air : null, gl = snd ? rs.filter((r) => r.ev.type === 'sounding').reduce((a, r) => a + r.gl.air, 0) : null, no = l.tank.no, tt = ln['tt:' + no] || '', rm = ln['dr:' + day + ':' + no] || '';
+      inv = prior.length ? prior[prior.length - 1].adjusted.air : null, gl = snd ? rs.filter((r) => r.ev.type === 'sounding').reduce((a, r) => a + r.gl.air, 0) : null, no = l.tank.no, tt = ln['tt:' + no] || '', rm = ln['dr:' + day + ':' + no] || '';
       if (inv != null) ti += inv; th += s.handled15; if (gl != null) tg += gl;
       return `<tr><td class="muted" style="white-space:nowrap">${esc(new Date(day + 'T00:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).replace(/ /g, '-'))}</td><td class="strong">${tankPill(l.tank.product, no)}</td><td>${productChip(l.tank.product)}</td>${numTd(inv, 'strong')}${numTd(s.handled15)}${snd ? glTd(gl) : '<td class="num"><span class="chip missing">No sounding</span></td>'}${pcTd(gl != null && s.handled15 ? (gl / s.handled15) * 100 : null)}
         <td><select class="sel" data-ds="${no}" aria-label="Status of tank ${no}"><option value="">—</option>${['DEAD', 'MOTHER'].map((o) => `<option ${tt === o ? 'selected' : ''}>${o}</option>`).join('')}</select></td>

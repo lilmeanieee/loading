@@ -24,6 +24,7 @@ use App\Http\Controllers\ScadaDataController;
 use App\Http\Controllers\RegisterController;
 use App\Http\Controllers\SwitchRoleController;
 use App\Http\Controllers\TmrController;
+use App\Http\Controllers\TmrResetController;
 
 /*
  | PA FUEL 118 routes (migrated from the standalone .php files).
@@ -64,6 +65,7 @@ Route::withoutMiddleware([$noForgery])->group(function () {
     Route::post('/tmr_import.php', [TmrController::class, 'import'])->name('tmr.import')->block(10, 10);
     Route::get('/tmr_file.php', [TmrController::class, 'file'])->name('tmr.file');
     Route::get('/tmr_template.php', [TmrController::class, 'template'])->name('tmr.template');
+    Route::match(['get', 'post'], '/tmr_reset.php', [TmrResetController::class, 'show'])->name('tmr.reset');
     Route::post('/switch_role.php', [SwitchRoleController::class, 'index'])->name('switch.role')->block(10, 10);
     Route::get('/scada_data.php', [ScadaDataController::class, 'index'])->name('scada.data')->block(10, 10);
 });
