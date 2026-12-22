@@ -40,13 +40,30 @@ function tmr2_vcf(float $density, float $tempC): float {
 
 /* Dip (mm) -> litres (AIR): straight-line interpolation between the 10 mm rows of the calibration table.
    $cal = list of litres, index = dip / 10. */
-function tmr2_volume_from_dip(array $cal, float $mm): float {
+function tmr2_volume_from_dip(array $cal, float $mm, ?int $tankNo = null): float {
     $n = count($cal);
     if ($n === 0) { return 0.0; }
-    if (!($mm > 0)) { return (float)$cal[0]; }
+    if (!($mm > 0)) { return 0.0; }                  /* 0 mm = an empty tank, counted as 0 L (as on the inventory sheet) */
     $i = (int)floor($mm / 10);
     if ($i >= $n - 1) { return (float)$cal[$n - 1]; }
-    return $cal[$i] + ($cal[$i + 1] - $cal[$i]) * ($mm - 10 * $i) / 10;
+    /* The certificate's "Average Liters per mm" box (what the inventory sheet uses): the row below + the table amount for the extra mm. */
+    $extra = $mm - 10 * $i;
+    if ($tankNo !== null && $extra > 0 && abs($extra - round($extra)) < 1e-9) {
+        $pm = tmr2_permm()[$tankNo] ?? null;
+        if ($pm && isset($pm[(int)round($extra)])) { return (float)($cal[$i] + $pm[(int)round($extra)]); }
+    }
+    return $cal[$i] + ($cal[$i + 1] - $cal[$i]) * $extra / 10;
+}
+
+/* [tank no => [1..9 extra mm => litres]] from tmr_calibration_permm. A tank with no rows keeps straight-line interpolation. */
+function tmr2_permm(): array {
+    static $out = null;
+    if ($out !== null) { return $out; }
+    $out = [];
+    try {
+        foreach (pafuel_db()->query('SELECT tank_no, extra_mm, litres FROM tmr_calibration_permm ORDER BY tank_no, extra_mm')->fetchAll(PDO::FETCH_NUM) as $r) { $out[(int)$r[0]][(int)$r[1]] = (int)$r[2]; }
+    } catch (Throwable $e) { error_log('PA FUEL TMR permm: ' . $e->getMessage()); }
+    return $out;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -338,7 +355,7 @@ function tmr2_boot(): array {
     foreach ($cal as $no => $list) { $calOut[(string)$no] = $list; }
     return [
         'meta' => ['company' => 'PA FUEL 118', 'period' => $months[$mm - 1] . ' ' . substr($report, 0, 4), 'reportDate' => $report, 'today' => $today, 'glLimitPct' => TMR2_GL_LIMIT_PCT],
-        'tanks' => $tanks, 'cal' => (object)$calOut, 'events' => tmr2_add_ticket_details($events), 'prevEvents' => tmr2_events(date('Y-m-01', strtotime(substr($report, 0, 7) . '-01 -1 month'))),   /* for Month vs last */
+        'tanks' => $tanks, 'cal' => (object)$calOut, 'permm' => (object)tmr2_permm(), 'events' => tmr2_add_ticket_details($events), 'prevEvents' => tmr2_events(date('Y-m-01', strtotime(substr($report, 0, 7) . '-01 -1 month'))),   /* for Month vs last */
         'notes' => (object)tmr2_notes($report),
     ];
 }
@@ -405,7 +422,7 @@ function tmr2_ledger(array $tank, array $cal, array $events): array {
             $book['air'] += $v; $book['c15'] += $v * $f;
             $sum['received']['air'] += $v; $sum['received']['c15'] += $v * $f;
         } elseif ($type === 'sounding') {
-            $actualAir = tmr2_volume_from_dip($cal, (float)$ev['mm']) + (float)($ev['pipeline'] ?? $tank['pipeline'] ?? 0) - (float)($ev['water'] ?? 0);
+            $actualAir = tmr2_volume_from_dip($cal, (float)$ev['mm'], (int)$tank['no']) + (float)($ev['pipeline'] ?? $tank['pipeline'] ?? 0) - (float)($ev['water'] ?? 0);
             $row['actual'] = ['air' => $actualAir, 'c15' => $actualAir * $f];
             $row['book'] = $book;
             $row['gl'] = ['air' => $actualAir - $book['air'], 'c15' => $actualAir * $f - $book['c15']];
@@ -442,7 +459,7 @@ function tmr2_clean_sounding(array $e, array $tanks, array $cal): array {
     $num = function ($k) use ($e) { return (isset($e[$k]) && $e[$k] !== '' && is_numeric($e[$k]) && is_finite((float)$e[$k])) ? 0 + $e[$k] : null; };
     $mm = $num('mm');
     $maxDip = (count($cal[$tank]) - 1) * 10;
-    if ($mm === null || $mm <= 0) { return [null, 'Enter the dipstick reading (mm).']; }
+    if ($mm === null || $mm < 0) { return [null, 'Enter the dipstick reading (mm).']; }      /* 0 mm = an empty tank, which is a real reading */
     if ($mm > $maxDip) { return [null, 'The calibration table for Tank ' . $tank . ' stops at ' . number_format($maxDip) . ' mm. Check the reading.']; }
     $temp = $num('temp');
     if ($temp === null || $temp < -20 || $temp > 80) { return [null, 'Enter a valid temperature.']; }
@@ -969,7 +986,7 @@ function tmr2_add_entries(array $list, string $user): array {
                 $c = $it['c'];
                 if (isset($have[$c['id']])) { continue; }                      /* the same entry sent twice (double click, retry): already saved */
                 $no = $c['tank'];
-                $actual = tmr2_volume_from_dip($cal[$no], (float)$c['mm']) + $c['line'] - $c['water'];
+                $actual = tmr2_volume_from_dip($cal[$no], (float)$c['mm'], (int)$no) + $c['line'] - $c['water'];
                 if (!isset($first[$no])) {
                     tmr2_put_event($db, ['tank' => $no, 'date' => $c['date'], 'time' => $c['time'] === '' ? '' : '00:00', 'type' => 'opening', 'temp' => $c['temp'], 'density' => $c['density'], 'vcf' => $c['vcf'], 'volume' => round($actual, 2)], $user);
                     $mem[] = ['id' => 'open-new-' . $no, 'type' => 'opening', 'tank' => $no, 'date' => $c['date'], 'time' => $c['time'] === '' ? '' : '00:00', 'volume' => round($actual, 2), 'temp' => $c['temp'], 'density' => $c['density'], 'vcf' => $c['vcf']];
